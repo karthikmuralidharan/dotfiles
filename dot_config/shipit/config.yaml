@@ -1,0 +1,131 @@
+profiles:
+  nio-api-poller:
+    repos:
+      - name: solarwinds-cloud/o11y-applications-k8s-tenant
+        services:
+          - "nio-api-poller-*"
+      - name: solarwinds-cloud/o11y-isolated-k8s-tenant
+        services:
+          - "nio-api-poller-*"
+
+  graphql:
+    repos:
+      - name: solarwinds-cloud/o11y-applications-k8s-tenant
+        services:
+          - "federated-graphql-*"
+          - graphql-public-api
+
+  all:
+    repos:
+      - name: solarwinds-cloud/chaos-testing-k8s-tenant
+        services: ["*"]
+      - name: solarwinds-cloud/circleci-k8s-tenant
+        services: ["*"]
+      - name: solarwinds-cloud/cns-k8s-tenant
+        services: ["*"]
+      - name: solarwinds-cloud/common-k8s-tenant
+        services: ["*"]
+      - name: solarwinds-cloud/o11y-aiops-k8s-tenant
+        services: ["*"]
+      - name: solarwinds-cloud/o11y-applications-k8s-tenant
+        services: ["*"]
+      - name: solarwinds-cloud/o11y-dem-k8s-tenant
+        services: ["*"]
+      - name: solarwinds-cloud/o11y-identity-k8s-tenant
+        services: ["*"]
+      - name: solarwinds-cloud/o11y-isolated-k8s-tenant
+        services: ["*"]
+      - name: solarwinds-cloud/o11y-platform-k8s-tenant
+        services: ["*"]
+      - name: solarwinds-cloud/swo-k8s-tenants
+        layout: multi-tenant
+        services: ["*"]
+      - name: solarwinds-cloud/uams-k8s-tenant
+        services: ["*"]
+
+  chainsaw:
+    repos:
+      - name: solarwinds-cloud/o11y-platform-k8s-tenant
+        services:
+          - chainsaw
+          - chaintender
+          - chainsaw-byoc*
+          - chaintender-byoc*
+
+  chaos-testing:
+    repos:
+      - name: solarwinds-cloud/chaos-testing-k8s-tenant
+        services: ["*"]
+
+  circleci:
+    repos:
+      - name: solarwinds-cloud/circleci-k8s-tenant
+        services: ["*"]
+
+  cns:
+    repos:
+      - name: solarwinds-cloud/cns-k8s-tenant
+        services: ["*"]
+
+  common:
+    repos:
+      - name: solarwinds-cloud/common-k8s-tenant
+        services: ["*"]
+
+  aiops:
+    repos:
+      - name: solarwinds-cloud/o11y-aiops-k8s-tenant
+        services: ["*"]
+
+  applications:
+    repos:
+      - name: solarwinds-cloud/o11y-applications-k8s-tenant
+        services: ["*"]
+
+  dem:
+    repos:
+      - name: solarwinds-cloud/o11y-dem-k8s-tenant
+        services: ["*"]
+
+  identity:
+    repos:
+      - name: solarwinds-cloud/o11y-identity-k8s-tenant
+        services: ["*"]
+
+  isolated:
+    repos:
+      - name: solarwinds-cloud/o11y-isolated-k8s-tenant
+        services: ["*"]
+
+  platform:
+    repos:
+      - name: solarwinds-cloud/o11y-platform-k8s-tenant
+        services: ["*"]
+
+  uams:
+    repos:
+      - name: solarwinds-cloud/uams-k8s-tenant
+        services: ["*"]
+
+  # swo-k8s-tenants is multi-tenant: many Flux tenants in one repo, so it needs
+  # `layout: multi-tenant` and can be narrowed with `tenants:`. Only prod opens
+  # PRs there — dev and stage image automation pushes straight to `develop`.
+  swo:
+    repos:
+      - name: solarwinds-cloud/swo-k8s-tenants
+        layout: multi-tenant
+        services: ["*"]
+
+  sw1:
+    repos:
+      - name: solarwinds-cloud/swo-k8s-tenants
+        layout: multi-tenant
+        tenants: [sw1]
+        services: ["*"]
+
+  platform-tunnel:
+    repos:
+      - name: solarwinds-cloud/swo-k8s-tenants
+        layout: multi-tenant
+        tenants: [platform-tunnel]
+        services: ["*"]

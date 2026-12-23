@@ -1,0 +1,5 @@
+. "$HOME/.cargo/env"
+
+# Corporate TLS inspection (Cato Networks): Node ships its own CA bundle
+# and does not trust the Cato root the keychain trusts.
+[ -f "$HOME/.config/certs/cato-root.pem" ] && export NODE_EXTRA_CA_CERTS="$HOME/.config/certs/cato-root.pem"

@@ -1,0 +1,6 @@
+. "$HOME/.cargo/env"
+
+
+# Added by Toolbox App
+export PATH="$PATH:/Users/karthik.muralidharan/Library/Application Support/JetBrains/Toolbox/scripts"
+

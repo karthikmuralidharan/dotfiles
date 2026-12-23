@@ -1,0 +1,47 @@
+// Zed settings
+//
+// For information on how to configure Zed, see the Zed
+// documentation: https://zed.dev/docs/configuring-zed
+//
+// To see all of Zed's default settings without changing your
+// custom settings, run `zed: open default settings` from the
+// command palette (cmd-shift-p / ctrl-shift-p)
+{
+  "diff_view_style": "split",
+  "git": {
+    "inline_blame": {
+      "enabled": true
+    }
+  },
+  "base_keymap": "VSCode",
+  "minimap": {
+    "show": "always"
+  },
+  "session": {
+    "trust_all_worktrees": true
+  },
+  "agent_servers": {
+    "Oh My Pi": {
+      "type": "custom",
+      "command": "/Users/karthik.muralidharan/.bun/bin/omp",
+      "args": ["acp"],
+      "env": {
+        "PATH": "/Users/karthik.muralidharan/.asdf/shims:/Users/karthik.muralidharan/.bun/bin:/Users/karthik.muralidharan/bin:/Users/karthik.muralidharan/.cargo/bin:/Users/karthik.muralidharan/.local/bin:/opt/homebrew/sbin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+      }
+    }
+  },
+  "cli_default_open_behavior": "new_window",
+  "terminal": {
+    "shell": {
+      "program": "fish"
+    },
+    "font_family": "FiraMono Nerd Font Mono"
+  },
+  "ui_font_size": 16,
+  "buffer_font_size": 15,
+  "theme": {
+    "mode": "system",
+    "light": "One Light",
+    "dark": "One Dark",
+  },
+}
