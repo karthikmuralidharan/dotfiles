@@ -1,0 +1,75 @@
+retry:
+  fallbackChains:
+    web:
+      - web/exa
+      - web/tinyfish
+      - web/jina
+      - web/kagi
+      - web/tavily
+      - web/firecrawl
+      - web/brave
+      - web/parallel
+      - web/synthetic
+      - web/searxng
+      - web/startpage
+      - web/duckduckgo
+      - web/ecosia
+      - web/google
+      - web/mojeek
+      - web/public
+      - web/hosted
+symbolPreset: nerd
+theme:
+  dark: titanium
+  light: light
+setupVersion: 3
+modelRoles:
+  web: aperture-openai/expensive-foundry-openai/gpt-6.1-terra
+  smol: aperture-openai/cheap-foundry-openai/gpt-5.6-luna
+  plan: aperture-openai/expensive-foundry-openai/gpt-5.6-sol
+  slow: aperture-openai/expensive-foundry-openai/gpt-5.6-terra
+  default: aperture-anthropic/expensive-foundry-anthropic/claude-sonnet-5-5
+defaultThinkingLevel: auto
+disabledProviders:
+  - claude
+  - claude-plugins
+  - codex
+  - gemini
+  - opencode
+  - cursor
+  - windsurf
+  - vscode
+disabledExtensions:
+  - skill:ast-grep
+skills:
+  enableClaudeUser: false
+  enableClaudeProject: false
+  enableCodexUser: false
+  enablePiUser: false
+  enablePiProject: false
+  customDirectories:
+    - ~/.omp/agent/managed-skills
+composer:
+  shape: band
+extendedContext: true
+contextPromotion:
+  enabled: true
+branchSummary:
+  enabled: true
+memory:
+  backend: mnemopi
+autolearn:
+  enabled: true
+  autoContinue: false
+mnemopi:
+  llmMode: smol
+  scoping: per-project-tagged
+plan:
+  defaultOnStartup: false
+browser:
+  relay: true
+  headless: false
+dev:
+  autoqaConsent: granted
+update:
+  auto: true

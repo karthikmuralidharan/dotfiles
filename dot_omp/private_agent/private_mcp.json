@@ -1,0 +1,41 @@
+{
+  "$schema": "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json",
+  "mcpServers": {
+    "context-mode": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "/Users/karthik.muralidharan/.omp/plugins/node_modules/context-mode/server.bundle.mjs"
+      ],
+      "enabled": true
+    },
+    "glean_default": {
+      "type": "http",
+      "url": "https://solarwinds-be.glean.com/mcp/default"
+    },
+    "atlassian": {
+      "type": "http",
+      "url": "https://mcp.atlassian.com/v1/mcp"
+    },
+    "mermaid": {
+      "type": "stdio",
+      "command": "claude-mermaid",
+      "args": []
+    },
+    "context7": {
+      "type": "http",
+      "url": "https://mcp.context7.com/mcp"
+    },
+    "aperture": {
+      "type": "http",
+      "url": "http://ai.tail427a30.ts.net/v1/mcp"
+    }
+  },
+  "disabledServers": [
+    "atlassian",
+    "circleci",
+    "glean",
+    "glean_default",
+    "mermaid"
+  ]
+}
