@@ -1,3 +1,20 @@
+{{- if eq .chezmoi.os "darwin" -}}
 #!/bin/bash
+# Installs everything in the Brewfile. chezmoi re-runs this only when the Brewfile
+# content changes (hash below), so editing the Brewfile is the way to request a package.
+# Brewfile hash: {{ include "Brewfile" | sha256sum }}
+set -euo pipefail
 
-brew bundle install
+if ! command -v brew >/dev/null 2>&1; then
+  for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+    [ -x "$b" ] && eval "$("$b" shellenv)" && break
+  done
+fi
+
+if ! command -v brew >/dev/null 2>&1; then
+  echo "Homebrew is not installed; skipping Brewfile install. See https://brew.sh" >&2
+  exit 0
+fi
+
+HOMEBREW_NO_AUTO_UPDATE=1 brew bundle install --no-upgrade --file="{{ .chezmoi.sourceDir }}/Brewfile"
+{{- end }}
