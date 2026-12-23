@@ -7,7 +7,6 @@ end
 
 # Do not use fish_add_path (added in Fish 3.2) because it
 # potentially changes the order of items in PATH
-if not contains $_asdf_shims $PATH
-    set -gx --prepend PATH $_asdf_shims
-end
+# Move the shim ahead of any inherited version-specific Node path.
+set -gx PATH $_asdf_shims (string match -v -- "$_asdf_shims" $PATH)
 set --erase _asdf_shims

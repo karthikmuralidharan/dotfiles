@@ -1,0 +1,52 @@
+[profile sw-ai-dev-assist-admin]
+sso_session = itom-login
+sso_account_id = 911593386737
+sso_role_name = sw-ai-dev-assist-admin
+region = us-east-1
+
+[profile sw-ai-dev-assist-dev-sso]
+sso_session = itom-login
+sso_account_id = 911593386737
+sso_role_name = sw-ai-dev-assist-dev
+region = us-east-1
+
+[profile claude-code]
+source_profile = sw-ai-dev-assist-dev-sso
+role_arn = arn:aws:iam::911593386737:role/ai-dev-assist-dev
+region = us-east-1
+role_session_name = karthik.muralidharan@solarwinds.com
+
+[profile ssp-dev-poweruser-sso]
+sso_session = itom-login
+sso_account_id = 915014598477
+sso_role_name = sw-ssp-dev-poweruser
+sso_interactive_auth = false
+
+[profile ssp-dev-poweruser]
+source_profile = ssp-dev-poweruser-sso
+region = us-east-1
+role_arn = arn:aws:iam::915014598477:role/ssp-dev-poweruser
+
+[sso-session itom-login]
+sso_start_url = https://itom-login.awsapps.com/start
+sso_region = us-east-1
+sso_registration_scopes = sso:account:access
+
+[profile sw-aiops-core-admin]
+sso_session = itom-login
+sso_account_id = 541083437180
+sso_role_name = AdministratorAccessNoIAM
+region = us-east-1
+
+[profile sw-area51-admin]
+sso_session = itom-login
+sso_account_id = 762989749873
+sso_role_name = sw-area51-admin
+region = us-east-1
+
+[profile area51-admin]
+source_profile = sw-area51-admin
+role_arn = arn:aws:iam::762989749873:role/area51-admin
+region = us-east-1
+role_session_name = karthik.muralidharan@solarwinds.com
+

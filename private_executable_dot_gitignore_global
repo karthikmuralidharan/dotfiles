@@ -40,3 +40,19 @@ dump.rdb
 
 ## vc
 stCommitMsg
+
+## playwright-mcp
+.playwright-mcp/
+.pi
+.pi-lens
+
+**/.claude/settings.local.json
+graphify-out/
+.rpiv
+
+## loop (repo-agnostic engineering-loop tooling)
+.loop/
+
+# git worktrees created by tools (ce-worktree, loop)
+.worktrees/
+.context/compound-engineering/
