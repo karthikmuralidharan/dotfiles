@@ -1,0 +1,158 @@
+#!/usr/bin/env -S uv run --quiet --script
+# /// script
+# dependencies = ["ruamel.yaml"]
+# ///
+"""Refresh ~/.omp/agent/models.yml from the Aperture gateway catalog.
+
+Shows the changes by default. Pass --write to save them. The gateway does not
+report input types, so the script tests image input on each new model. It never
+removes a model: it reports models that the gateway no longer lists.
+"""
+
+import argparse
+import base64
+import io
+import json
+from pathlib import Path
+import struct
+import sys
+import urllib.error
+import urllib.request
+import zlib
+
+from ruamel.yaml import YAML
+
+CATALOG = Path.home() / ".omp/agent/models.yml"
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+# The OMP provider and thinking mode for each endpoint, in order of preference.
+ENDPOINTS = (("/v1/messages", "aperture-anthropic", "anthropic-adaptive"),
+             ("/v1/responses", "aperture-openai", "effort"),
+             ("/v1/chat/completions", "aperture-completions", "effort"))
+PRICES = (("input", "input"), ("output", "output"),
+          ("cacheRead", "input_cache_read"), ("cacheWrite", "input_cache_write"))
+
+
+def call(url, body=None):
+    data = json.dumps(body).encode() if body else None
+    request = urllib.request.Request(url, data, {"content-type": "application/json", "anthropic-version": "2023-06-01"})
+    with urllib.request.urlopen(request, timeout=90) as response:
+        return json.load(response)
+
+
+def red_png():
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\0" + b"\xff\0\0" * 16 for _ in range(16))
+    return base64.b64encode(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0)) +
+                            chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")).decode()
+
+
+def sees_images(base, endpoint, model):
+    """Ask the model for the color of a red image. A rejected request means text only."""
+    question = "One word: what color is this image?"
+    if endpoint == "/v1/messages":
+        content = [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": red_png()}},
+                   {"type": "text", "text": question}]
+        body = {"model": model, "max_tokens": 1000, "messages": [{"role": "user", "content": content}]}
+    elif endpoint == "/v1/responses":
+        content = [{"type": "input_image", "image_url": "data:image/png;base64," + red_png()},
+                   {"type": "input_text", "text": question}]
+        body = {"model": model, "input": [{"role": "user", "content": content}]}
+    else:
+        content = [{"type": "image_url", "image_url": {"url": "data:image/png;base64," + red_png()}},
+                   {"type": "text", "text": question}]
+        body = {"model": model, "messages": [{"role": "user", "content": content}]}
+    try:
+        reply = call(base + endpoint.removeprefix("/v1"), body)
+    except urllib.error.HTTPError as error:
+        if error.code in (400, 404, 415, 422):
+            return False
+        raise
+    parts = [part.get("text", "") for item in reply.get("output", []) for part in item.get("content") or []]
+    parts += [part.get("text", "") for part in reply.get("content") or []]
+    parts += [choice["message"].get("content") or "" for choice in reply.get("choices", [])]
+    return "red" in " ".join(parts).lower()
+
+
+def facts(model):
+    """Return the fields that the gateway owns, leaving out what it does not report."""
+    result = {}
+    cost = {name: round(float(model["pricing"][key]) * 1e6, 6)
+            for name, key in PRICES if model.get("pricing", {}).get(key) is not None}
+    if cost:
+        result["cost"] = {name: int(value) if value == int(value) else value for name, value in cost.items()}
+    for name, key in (("contextWindow", "context_window_tokens"), ("maxTokens", "max_output_tokens")):
+        if model.get(key):
+            result[name] = model[key]
+    reasoning = model.get("reasoning") or {}
+    if reasoning.get("supported_efforts"):
+        result["thinking"] = {"efforts": [e for e in EFFORTS if e in reasoning["supported_efforts"]],
+                              "requiresEffort": bool(reasoning.get("mandatory"))}
+    return result
+
+
+def update(entry, new, path=""):
+    """Copy the gateway's values into an entry and return the changes."""
+    changes = []
+    for key, value in new.items():
+        if isinstance(value, dict):
+            changes += update(entry.setdefault(key, {}), value, f"{path}{key}.")
+        elif entry.get(key) != value:
+            changes.append(f"{path}{key}: {json.dumps(entry.get(key))} -> {json.dumps(value)}")
+            entry[key] = value
+    return changes
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--write", action="store_true", help="save the changes")
+    parser.add_argument("--catalog", type=Path, default=CATALOG)
+    args = parser.parse_args()
+    yaml = YAML()
+    yaml.width = 4096
+    yaml.preserve_quotes = True
+    yaml.indent(mapping=2, sequence=4, offset=2)
+    catalog = yaml.load(args.catalog)
+    providers = catalog["providers"]
+    base = providers["aperture-openai"]["baseUrl"]
+    # Two tiers can serve the same model ID, so the key is the tier and the ID.
+    gateway = {f"{m['metadata']['provider']['id']}/{m['id']}": m for m in call(base + "/models")["data"]}
+    known = {entry["id"]: entry for provider in providers.values() for entry in provider["models"]}
+    changed = False
+    for ident, model in sorted(gateway.items()):
+        if ident in known:
+            changes = update(known[ident], facts(model))
+            changed = changed or bool(changes)
+            for change in changes:
+                print(f"changed  {ident}  {change}")
+            continue
+        match = next((row for row in ENDPOINTS if row[0] in model["supported_endpoints"]), None)
+        if not match:
+            print(f"skipped  {ident}  no chat endpoint ({', '.join(model['supported_endpoints'])})")
+            continue
+        endpoint, provider, mode = match
+        own = facts(model)
+        entry = {"id": ident, "name": model.get("display_name") or model["id"],
+                 "reasoning": model.get("reasoning") is not None,
+                 "input": ["text", "image"] if sees_images(base, endpoint, ident) else ["text"], **own}
+        if "thinking" in own:
+            entry["thinking"] = {"mode": mode, **own["thinking"]}
+        models = providers[provider]["models"]
+        models.insert(next((i for i, item in enumerate(models) if item["id"] > ident), len(models)), entry)
+        changed = True
+        print(f"added    {ident}  input: {', '.join(entry['input'])}")
+    for ident in sorted(set(known) - set(gateway)):
+        print(f"missing  {ident}  not on the gateway; remove it by hand if it is retired")
+    if not changed:
+        print("the catalog is up to date")
+    elif args.write:
+        text = io.StringIO()
+        yaml.dump(catalog, text)
+        args.catalog.write_text(text.getvalue())
+        print(f"wrote {args.catalog}")
+    else:
+        print("nothing written; run again with --write to save")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

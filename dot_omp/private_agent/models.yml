@@ -1,4 +1,4 @@
-# Aperture gateway catalog snapshot. Refresh when the gateway model catalog changes.
+# Aperture gateway catalog snapshot. To refresh it, run ~/.omp/agent/scripts/refresh-models --write.
 providers: 
   aperture-openai: 
     baseUrl: http://ai.tail427a30.ts.net/v1
