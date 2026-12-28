@@ -1,0 +1,10 @@
+{
+  "plugins": {
+    "context-mode": {
+      "version": "2.2.25",
+      "enabledFeatures": null,
+      "enabled": true
+    }
+  },
+  "settings": {}
+}
