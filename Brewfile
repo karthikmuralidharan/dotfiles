@@ -13,6 +13,7 @@ tap "incoai/tap"
 tap "jundot/omlx", "https://github.com/jundot/omlx"
 tap "mearman/-", trusted: true
 tap "oven-sh/bun", trusted: true
+tap "plannotator/tap", trusted: true
 tap "redis-stack/redis-stack"
 tap "sdkman/tap"
 tap "slp/krunkit", trusted: { formulae: ["libkrun-efi", "virglrenderer"] }
@@ -153,6 +154,7 @@ brew "pandoc"
 brew "parquet-cli"
 # Draw UML diagrams
 brew "plantuml"
+brew "plannotator/tap/plannotator-tui"
 # Tool for managing OCI containers and pods
 brew "podman"
 # PDF rendering library (based on the xpdf-3.0 code base)
