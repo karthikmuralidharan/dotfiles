@@ -28,7 +28,7 @@ modelRoles:
   smol: aperture-openai/cheap-foundry-openai/gpt-5.6-luna
   plan: aperture-openai/expensive-foundry-openai/gpt-5.6-sol
   slow: aperture-openai/expensive-foundry-openai/gpt-5.6-terra
-  default: aperture-anthropic/expensive-foundry-anthropic/claude-sonnet-5-5
+  default: aperture-anthropic/expensive-foundry-anthropic/claude-sonnet-5-6
 defaultThinkingLevel: auto
 disabledProviders:
   - claude
