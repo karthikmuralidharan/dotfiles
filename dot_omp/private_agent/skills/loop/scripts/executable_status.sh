@@ -51,6 +51,9 @@ else
     drift=1
 fi
 
+spent="$(jq -r "$RETRY_SPENT" <<<"$(state_read '.failures' '{}' "$branch")")"
+[ -z "$spent" ] || echo "retries: STOPPED -- ${spent//$'\n'/, }; the user must allow more attempts"
+
 issue="$(state_read '.issue' '' "$branch")"
 jira="$(state_read '.jira' '' "$branch")"
 if [ -z "$issue" ]; then

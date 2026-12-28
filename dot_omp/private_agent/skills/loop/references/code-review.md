@@ -1,66 +1,38 @@
 # Independent code review
 
-After each implementation round, use a fresh, read-only subagent to review the
-code. Start a new context. Do not resume a prior reviewer or fork the author's
-session. Do not reuse the design-review context. If a fresh subagent is not
-available, stop and tell the user.
+After each implementation round, get a code review from a fresh subagent. A
+fresh subagent does not have your conversation, so it judges the change and not
+your intentions. Do not resume an earlier reviewer, and do not reuse the design
+reviewer. If you cannot start a subagent, stop and tell the user.
 
-## Scope
+## Request the review
 
-Copy the approved spec to a new, read-only snapshot. Capture its Git blob hash
-before dispatch and check that the approved original has the same hash. Give
-the reviewer that snapshot and hash, the worktree, full commit SHA, and exact
-diff range. Pin the base and head to commit SHAs. Use the PR's merge base, or
-the base before the whole implementation when no PR exists. Do not review only
-the latest fix. Include that full range in the review report. Before making the
-diff, verify the repository is not shallow and has no replacement refs or
-legacy grafts. If it does, stop and ask the user how to obtain a clean history.
+1. Commit the change. Run `loop verify` and `loop prove-fail` for that commit.
+2. Run `loop review --base <sha>`. Use the full SHA of the PR's merge base.
+   Without a PR, use the commit before the whole implementation. Do not review
+   only the latest fix.
+3. The command prints the path of a request file. The file names the approved
+   spec, the full diff, the recorded breaks, and the points to check.
+4. Start a fresh `reviewer` subagent with this task only: "Read `<request file>`
+   and follow it." Do not add your own summary, opinion, or expected result.
 
-Give the reviewer a committed diff for that range. Also give it read-only
-copies of the recorded `breaks.json` and the patch copies next to it, and the
-blob hash of `breaks.json`. Use the copies in the evidence folder, not the
-files under `.loop/breaks/`. Confirm it can read the
-committed code and tests at the reviewed head. If its tools cannot read Git,
-provide read-only snapshots of the relevant committed files. Provide further
-committed context if it asks. If the reviewer cannot inspect the committed
-changes and relevant code, stop rather than record a pass. If the reviewer can
-hash files, ask it to check the spec snapshot before and after reading it.
-Otherwise, the supervisor performs both checks and records that fact in the
-report. Ask the reviewer to identify the snapshot it read. Do not count
-uncommitted changes as part of the reviewed commit. It must review:
+The repository must not be shallow, and must have no replacement refs or legacy
+grafts. If it does, stop and ask the user how to get a clean history.
 
-- Behavior against the approved product spec and criteria.
-- The technical design, module boundaries, dependency direction, and safety.
-- Failure handling, concurrency, data integrity, and compatibility when relevant.
-- Code organization, readability, and whether abstractions earn their place.
-- Test coverage and production-facing verification of the behavior.
-- Each deliberate break. It must disable the behavior of the criterion it
-  covers, not unrelated code. Its `failure` pattern must name the check or
-  assertion for that behavior. Report a break that a weaker test would also
-  catch, such as a break that only stops the build.
+The reviewer runs code only in its own temporary checkout. It writes its report
+next to the request.
 
-Ask for findings by severity, with paths, lines, and a clear scenario. Ask it to
-separate verified defects from assumptions. The reviewer must not edit files or
-launch more agents. Show its findings to the user.
+## Record the review
 
-## Resolve and record
+Run `loop record-review <agent id>`. The command checks the report and records
+it for the commit. A blocker needs a reproduction: the command that the reviewer
+ran, and the output that shows the defect. The command rejects a blocker
+without one. Ask the same reviewer to add the reproduction or to change the
+finding to a note.
 
-Resolve blockers and other actionable findings. Explain any finding that does
-not apply or requires a user decision. If a fix changes the reviewed commit,
-start a new subagent to review the new final commit. Do not claim that a review
-of an earlier head covers it. After review, check that both the snapshot and
-approved spec still match the hash captured before dispatch, and that the
-reviewer identified that snapshot and the reviewed base and head. If the
-reviewer reported a hash, it must match. If the spec changed, obtain the
-required design review and approval again.
-
-Save a passing record under `.loop/` using the reviewed base and head commit
-SHAs, the Git blob hash of the approved spec, and the `breaksSha` the reviewer
-was given. Include `deliberate-breaks` in `scope`. Set `reviewer` to the fresh
-subagent's run or session ID. Summarize the review and its findings; keep detailed findings
-in a separate report when needed. The record format is in
-[operations](operations.md#record-evidence).
-
-The CLI validates the record and pins it to the commit and approved run. It
-cannot prove that the reviewer was a fresh subagent or inspected the claimed
-scope. The supervising session must verify those facts.
+- Fix each blocker in a new commit. Then run `loop verify`, `loop prove-fail`,
+  and a new review with a new subagent.
+- Show every note to the user. A note can still be a real defect. For example, a
+  race can be hard to reproduce. Do not fix a note unless the user agrees.
+- If you think that a blocker is wrong, explain why to the user and let the user
+  decide.

@@ -197,6 +197,27 @@ require_gate() {
     [ "$approved" = "true" ] || die "gate $n is not recorded as passed. Get human approval, then run: loop gate-pass $n."
 }
 
+# ---------------------------------------------------------------------------
+# Retry budget. Each key maps to the commits on which it failed. Another
+# failure on the same commit does not count again.
+RETRY_SPENT='to_entries[] | select((.value | length) >= (if .key == "CI" then 2 else 3 end)) |
+    "\(.key) failed on \(.value | length) commits"'
+
+record_failure() {
+    state_set_json failures "$(jq -c --arg key "$1" --arg head "$2" '.[$key] = ((.[$key] // []) + [$head] | unique)' \
+        <<<"$(state_read '.failures' '{}' "$3")")" "$3"
+}
+
+clear_failures() {
+    state_set_json failures "$(jq -c --arg key "$1" 'del(.[$key])' <<<"$(state_read '.failures' '{}' "$2")")" "$2"
+}
+
+require_retry_budget() {
+    local spent
+    spent="$(jq -r "$RETRY_SPENT" <<<"$(state_read '.failures' '{}' "$1")")"
+    [ -z "$spent" ] || die "stop changing code: ${spent//$'\n'/, }. Report the failure, what you tried, and the next hypothesis to the user. If the user agrees to more attempts, run loop allow-retry --note <reason>"
+}
+
 approved_spec_hash() {
     local branch="${1:-}" file hash review_file review_hash
     require_gate 1 "$branch"
@@ -453,7 +474,7 @@ evidence_identity() {
             case "$kind" in
                 verify) die "run loop verify for commit $head and the current approval" ;;
                 breaks) die "run loop prove-fail for commit $head and the current approval" ;;
-                *) die "record review evidence for commit $head and the current approval" ;;
+                *) die "run loop review for commit $head and the current approval" ;;
             esac
         [ -n "$file" ] && [ -f "$file" ] || die "the $kind evidence file is missing"
         hash="$(git hash-object --no-filters -- "$file")" || return 1
@@ -469,11 +490,14 @@ evidence_identity() {
                 ' "$file" >/dev/null || die "the deliberate breaks were not proven against the current verify evidence; run loop prove-fail"
                 breaks_sha="$hash" ;;
             review)
-                reviewed_base="$(jq -r '.base // empty' <<<"$record")"
+                jq -e --arg head "$head" --arg spec "$spec_hash" '
+                    .kind == "review" and .status == "pass" and .head == $head and .specHash == $spec
+                ' "$file" >/dev/null || die "the code review does not pass for HEAD and the approved spec; run loop review"
+                reviewed_base="$(jq -r '.base // empty' "$file")"
                 [ "$reviewed_base" = "$base" ] ||
-                    die "the reviewed base differs from the PR merge base; get a fresh code review"
-                [ "$(jq -r '.breaks // empty' <<<"$record")" = "$breaks_sha" ] ||
-                    die "the code review did not cover the current deliberate breaks; get a fresh code review" ;;
+                    die "the reviewed base differs from the PR merge base; run loop review --base $base"
+                [ "$(jq -r '.breaksSha // empty' "$file")" = "$breaks_sha" ] ||
+                    die "the code review did not cover the current deliberate breaks; run loop review again" ;;
         esac
         printf '%s:%s\n' "$kind" "$hash"
     done

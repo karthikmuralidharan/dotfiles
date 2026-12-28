@@ -32,6 +32,7 @@ repo="$(gh_repo)"
 branch="$(git branch --show-current)"
 [ -n "$branch" ] || die "check out the named PR branch"
 run="$(run_identity "$branch")"
+require_retry_budget "$branch"
 ticket="$(require_jira_ticket "$branch")"
 binding="$(require_pr_binding "$branch" "$run")"
 jira_branch_matches "$branch" "$ticket" || die "branch $branch must start with $ticket"
@@ -47,8 +48,14 @@ evidence="$(evidence_identity "$branch" "$head" "$run" "$base")"
 
 ci='[]'
 if [ "$no_ci" = false ]; then
-    gh pr checks "$pr" --repo "$repo" --watch --interval 10 ||
-        die "CI did not pass for PR #$pr"
+    if ! gh pr checks "$pr" --repo "$repo" --watch --interval 10; then
+        # Count a failed job, not a network error or a missing check.
+        if gh pr checks "$pr" --repo "$repo" --json bucket | jq -e 'any(.[]; .bucket == "fail")' >/dev/null; then
+            record_failure CI "$head" "$branch"
+        fi
+        die "CI did not pass for PR #$pr. Rerun the failed job once on this commit before you change code"
+    fi
+    clear_failures CI "$branch"
     # Keep a link to each required CI run, so anyone can check the result on GitHub.
     ci="$(gh pr checks "$pr" --repo "$repo" --json name,bucket,link,workflow | jq -ce --argjson required "$required_checks" '
         [.[] | select(.name as $name | $required | index($name)) | select(.bucket == "pass") | {name, link, workflow}] |
@@ -62,5 +69,17 @@ pr_ready_now "$branch" "$ticket" "$binding" "$policy" "$pr_data" ||
     die "ship gate is pending for PR #$pr at $head; check live CI, review, and the PR head"
 [ "$(run_identity "$branch")" = "$run" ] || die "the approved run changed while checking the PR"
 [ "$(require_pr_binding "$branch" "$run")" = "$binding" ] || die "the PR binding changed while checking the PR"
+# Publish the evidence. One comment per PR is updated in place, so a repeat is safe.
+evidence_file() { state_read ".evidence_$1.file" '' "$branch"; }
+comment="$(python3 "$HERE/lib/report.py" --verify "$(evidence_file verify)" --breaks "$(evidence_file breaks)" \
+    --review "$(evidence_file review)" --ci "$ci" --retries "$(state_read '.retryApprovals' '[]' "$branch")")"
+viewer="$(gh api user --jq .login)"
+existing="$(gh api --paginate --slurp "repos/$repo/issues/$pr/comments" | jq -r --arg viewer "$viewer" \
+    'first(.[][] | select(.user.login == $viewer and (.body | startswith("<!-- loop-evidence -->"))) | .id) // empty')"
+if [ -n "$existing" ]; then
+    gh api -X PATCH "repos/$repo/issues/comments/$existing" -f body="$comment" >/dev/null
+else
+    gh api -X POST "repos/$repo/issues/$pr/comments" -f body="$comment" >/dev/null
+fi || die "could not publish the evidence comment on PR #$pr"
 state_set_json shipPass "$policy" "$branch"
 log "ship gate clear for PR #$pr at $head"

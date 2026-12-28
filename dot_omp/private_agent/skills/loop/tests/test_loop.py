@@ -139,11 +139,19 @@ elif a == ['api','-X'] and args[2:3] == ['POST']:
     assert path.endswith('/comments')
     number = path.split('/')[-2]
     comments = db['comments'].setdefault(number,[])
-    entry = {'id':1000 + len(comments),'body':value('-f')[len('body='):]}
+    entry = {'id':1000 + sum(map(len, db['comments'].values())),'body':value('-f')[len('body='):],'user':{'login':'fixture'}}
     comments.append(entry)
     event('github-comment')
     if mode == 'lose-comment':
         sys.exit(1)
+    gh_result(entry)
+elif a == ['api','user']:
+    print('fixture')
+elif a == ['api','-X'] and args[2:3] == ['PATCH']:
+    ident = int(args[3].rsplit('/',1)[1])
+    entry = next(c for rows in db['comments'].values() for c in rows if c['id'] == ident)
+    entry['body'] = value('-f')[len('body='):]
+    event('github-comment-edit')
     gh_result(entry)
 elif a == ['api','--paginate']:
     path = next(arg for arg in args if arg.startswith('repos/'))
@@ -188,10 +196,13 @@ elif a == ['pr','view']:
     item = db.get('prs',{}).get(args[2],db['pr'])
     gh_result(item)
 elif a == ['pr','checks']:
+    if '--watch' in args and any(row['bucket'] == 'fail' for row in db['checks']):
+        sys.exit(1)
     gh_result(db['checks'])
 else:
     raise RuntimeError(args)
 '''
+
 
 check_grill_me_routing()
 
@@ -231,8 +242,9 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
         return json.loads(db_path.read_text())
     def write(data):
         db_path.write_text(json.dumps(data))
-    # The check honours switches, so tests can force a hang, a worktree change, or a failure.
+    # The check honours switches, so tests can force a hang, a flake, a worktree change, or a failure.
     check_command = ('test -z "$LOOP_TEST_SLOW" || sleep 30; '
+                     'test -z "$LOOP_TEST_FLAKE" || test -e "$LOOP_TEST_FLAKE" || { touch "$LOOP_TEST_FLAKE"; exit 1; }; '
                      'test -z "$LOOP_TEST_DIRTY" || touch dirty.txt; test -z "$LOOP_TEST_FAIL" && '
                      'grep -q enabled feature.txt && echo PASS-BC1 || { echo FAIL-BC1; exit 1; }')
     def design_spec(description):
@@ -343,18 +355,13 @@ import os, subprocess, sys
 from pathlib import Path
 args = sys.argv[1:]
 live = Path(os.environ['RACE_REVIEW'])
-if args and args[-1] == str(live) and '--arg' in args and ('hash' in args or 'kind' in args):
+if args and args[-1] == str(live) and '--arg' in args and 'hash' in args:
     invalid = live.read_text()
     live.write_text(os.environ['RACE_VALID'])
     result = subprocess.run([os.environ['REAL_JQ'], *args])
     live.write_text(invalid)
     sys.exit(result.returncode)
-if args and args[-1].endswith('/evidence') and '--arg' in args and os.environ.get('MUTATE_HEAD'):
-    result = subprocess.run([os.environ['REAL_JQ'], *args])
-    subprocess.run(['git', '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture',
-                    'commit', '--allow-empty', '-qm', 'concurrent commit'], check=True)
-    sys.exit(result.returncode)
-if args and args[-1].endswith(('/review', '/evidence')) and '--arg' in args and os.environ.get('MUTATE_TARGET'):
+if args and args[-1].endswith('/review') and '--arg' in args and os.environ.get('MUTATE_TARGET'):
     result = subprocess.run([os.environ['REAL_JQ'], *args])
     with open(os.environ['MUTATE_TARGET'], 'a') as target:
         target.write('\\n')
@@ -481,10 +488,7 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     data['checks'] = []
     write(data)
     assert 'run loop verify' in loop('ship-gate','--no-ci',ok=False).stderr
-    tests = repo / '.loop/tests.json'
-    tests.write_text('{"status":"pass","commands":["make integration"],"summary":"tests passed"}')
-    assert 'only review evidence' in loop('record-evidence','tests','--commit',head,
-                                          '--file',str(tests),ok=False).stderr
+    assert 'unknown subcommand' in loop('record-evidence','review',ok=False).stderr
     (repo/'scratch.txt').write_text('uncommitted\n')
     assert 'clean worktree' in loop('verify',ok=False).stderr
     (repo/'scratch.txt').unlink()
@@ -501,9 +505,37 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     result = loop('verify',ok=False,selected=dict(env, LOOP_TEST_SLOW='1')).stderr
     assert 'C1 TIMEOUT' in result and 'checks failed: C1' in result, result
     config_path.write_text(json.dumps(config))
+    def recorded_state():
+        return json.loads(state.read_text())
+    def evidence(kind):
+        return json.loads(Path(recorded_state()[f'evidence_{kind}']['file']).read_text())
+    assert recorded_state()['failures'] == {'C1':[head]}
+    assert 'C1 FLAKY' in loop('verify',selected=dict(env, LOOP_TEST_FLAKE=str(root/'flake'))).stderr
+    assert evidence('verify')['checks'][0]['flaky'] is True and recorded_state()['failures'] == {}
     loop('verify')
+    assert evidence('verify')['checks'][0]['flaky'] is False
     assert 'run loop prove-fail' in loop('ship-gate','--no-ci',ok=False).stderr
     print('PASS loop verify runs the approved checks on a clean commit, and a failure replaces a pass')
+
+    failing = dict(env, LOOP_TEST_FAIL='1')
+    for attempt in range(3):
+        run('git','-c','user.email=fixture@example.invalid','-c','user.name=Fixture',
+            'commit','--allow-empty','-qm',f'attempt {attempt}')
+        for _ in range(2):
+            if attempt < 2:
+                assert 'checks failed: C1' in loop('verify',ok=False,selected=failing).stderr
+    assert 'checks failed: C1' in loop('verify',ok=False,selected=failing).stderr
+    assert 'stop changing code: C1 failed on 3 commits' in loop('verify',ok=False).stderr
+    assert 'stop changing code' in loop('review','--base',head,ok=False).stderr
+    assert 'stop changing code' in loop('ship-gate','--no-ci',ok=False).stderr
+    assert 'retries: STOPPED -- C1 failed on 3 commits' in loop('where').stdout
+    assert 'usage' in loop('allow-retry','--note',' ',ok=False).stderr
+    loop('allow-retry','--note','Try the other parser')
+    assert [item['note'] for item in recorded_state()['retryApprovals']] == ['Try the other parser']
+    assert 'no failed attempts' in loop('allow-retry','--note','again',ok=False).stderr
+    run('git','reset','-q','--hard',head)
+    loop('verify')
+    print('PASS three failed commits stop the run until the user allows more attempts')
 
     breaks = repo/'.loop/breaks'
     assert 'add one deliberate break' in loop('prove-fail',ok=False).stderr
@@ -539,50 +571,92 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     define_break('bc-1', 'bc-1.patch', 'FAIL-BC1')
     loop('prove-fail')
     assert_untouched()
-    assert 'record review evidence' in loop('ship-gate','--no-ci',ok=False).stderr
+    assert 'run loop review' in loop('ship-gate','--no-ci',ok=False).stderr
     print('PASS prove-fail runs each break in a disposable worktree and needs the named failure')
 
-    review = repo / '.loop/review.json'
-    spec_hash = run('git','hash-object','--no-filters','--','.loop/spec.md').stdout.strip()
-    breaks_sha = json.loads(state.read_text())['evidence_breaks']['sha']
-    review_record = {'status':'pass', 'reviewerType':'subagent', 'reviewer':'reviewer-run-2',
-                     'reviewedHead':head, 'reviewedBase':head, 'specHash':spec_hash, 'breaksSha':breaks_sha,
-                     'scope':['approved-spec','implementation-diff','deliberate-breaks'],
-                     'unresolvedBlockers':0, 'summary':'review complete'}
-    review.write_text(json.dumps(review_record))
-    for change in ({'reviewerType':'human'}, {'reviewer':''}, {'reviewedHead':'wrong'}, {'reviewedBase':'wrong'},
-                   {'specHash':'wrong'}, {'scope':['approved-spec','implementation-diff']}, {'scope':'approved-spec'},
-                   {'breaksSha':'wrong'}, {'unresolvedBlockers':1}, {'status':'fail'}, {'summary':''}):
-        review.write_text(json.dumps({**review_record, **change}))
-        assert 'invalid review evidence' in loop('record-evidence','review','--commit',head,
-                                                  '--file',str(review),ok=False).stderr
-    review.write_text(json.dumps({**review_record, 'reviewedBase':'0' * len(head)}))
-    assert 'available ancestor' in loop('record-evidence','review','--commit',head,
-                                       '--file',str(review),ok=False).stderr
-    invalid_review = {**review_record, 'status':'fail'}
-    review.write_text(json.dumps(invalid_review))
-    code_race_env = dict(race_env, RACE_REVIEW=str(review), RACE_VALID=json.dumps(review_record))
-    assert 'invalid review evidence' in loop('record-evidence','review','--commit',head,
-                                              '--file',str(review),ok=False,selected=code_race_env).stderr
-    review.write_text(json.dumps(review_record))
-    change_env = dict(code_race_env, MUTATE_TARGET=str(review))
-    assert 'evidence or commit changed' in loop('record-evidence','review','--commit',head,
-                                                '--file',str(review),ok=False,selected=change_env).stderr
-    review.write_text(json.dumps(review_record))
-    head_env = dict(code_race_env, MUTATE_HEAD='1')
-    assert 'evidence or commit changed' in loop('record-evidence','review','--commit',head,
-                                                '--file',str(review),ok=False,selected=head_env).stderr
-    assert run('git','rev-parse','HEAD').stdout.strip() != head
-    run('git','reset','--hard',head)
+    up, pid = root/'app.up', root/'app.pid'
+    def use_harness(launch):
+        harness = {'launch':launch, 'doctor':f'test -e {up}', 'cleanup':f'rm -f {up}', 'readySeconds':5}
+        config_path.write_text(json.dumps({**config, 'verify':{'harness':harness}}))
+    def assert_app_stopped():
+        assert not up.exists()
+        try:
+            os.kill(int(pid.read_text()), 0)
+        except ProcessLookupError:
+            return
+        raise AssertionError('the app is still running')
+    use_harness(f'echo $$ > {pid}; touch {up}; exec sleep 60')
+    up.touch()
+    assert 'already running' in loop('verify',ok=False).stderr
+    assert up.exists(), 'loop must not clean up an instance that it did not start'
+    up.unlink()
+    for command in ('verify','prove-fail'):
+        loop(command)
+        assert_app_stopped()
+    loop('verify',ok=False,selected=failing)
+    assert_app_stopped()
+    use_harness('exit 3')
+    assert 'launch command failed with exit code 3' in loop('verify',ok=False).stderr
+    use_harness('sleep 60')
+    assert 'not ready after 5 seconds' in loop('verify',ok=False).stderr
+    assert recorded_state()['failures']['harness'] == [head]
+    config_path.write_text(json.dumps(config))
+    loop('verify')
+    assert 'before the code review' in loop('review','--base',head,ok=False).stderr
+    loop('prove-fail')
+    assert_untouched()
+    print('PASS the harness starts a fresh app for the checks and always stops it')
+
+    clean_report = {'inspected':True,'summary':'No defects found.','findings':[]}
+    note = {'severity':'note','title':'Export may drop rows','path':'feature.txt','line':1,
+            'scenario':'A large report loses its last row.'}
+    proof = {'command':'make large-export','output':'--- FAIL: TestLastRow'}
+    def request_review():
+        request = Path(loop('review','--base',head).stdout.strip())
+        for path in (request, request.parent/'spec.md', request.parent/'change.diff'):
+            assert path.is_file()
+        assert str(request.parent/'report.json') in request.read_text() and head in request.read_text()
+        return request.parent/'report.json'
+    def review(report=clean_report, ok=True):
+        request_review().write_text(json.dumps(report))
+        return loop('record-review','SubagentOne',ok=ok).stderr
+    assert 'usage' in loop('review','--base','wrong',ok=False).stderr
+    assert 'available ancestor' in loop('review','--base','0' * len(head),ok=False).stderr
+    assert 'no review request' in loop('record-review','SubagentOne',ok=False).stderr
+    request_review()
+    assert 'wrote no valid JSON report' in loop('record-review','SubagentOne',ok=False).stderr
+    assert 'usage' in loop('record-review',ok=False).stderr
+    for report, message in (({**clean_report,'inspected':False}, 'could not inspect'),
+                            ({'inspected':True,'summary':'Fine.'}, 'needs inspected, summary, and findings'),
+                            ({**clean_report,'findings':[{**note,'severity':'blocker'}]}, 'blocker 1 needs a reproduction'),
+                            ({**clean_report,'findings':[{**note,'scenario':''}]}, 'finding 1 needs')):
+        assert message in review(report,ok=False), message
+    request_review().write_text(json.dumps(clean_report))
+    run('git','-c','user.email=fixture@example.invalid','-c','user.name=Fixture',
+        'commit','--allow-empty','-qm','later commit')
+    assert 'no review request covers' in loop('record-review','SubagentOne',ok=False).stderr
+    run('git','reset','-q','--hard',head)
     run('git','-c','user.email=fixture@example.invalid','-c','user.name=Fixture','replace','--graft',head)
-    assert 'replacement' in loop('record-evidence','review','--commit',head,
-                                 '--file',str(review),ok=False).stderr
+    assert 'replacement' in loop('review','--base',head,ok=False).stderr
     run('git','replace','-d',head)
-    loop('record-evidence','review','--commit',head,'--file',str(review))
+    assert 'review' not in recorded_state()['failures'] and recorded_state()['evidence_review'] is None
+    assert 'blocker(s) remain' in review({**clean_report,'findings':[{**note,'severity':'blocker','reproduction':proof}]},ok=False)
+    assert recorded_state()['failures'] == {'review':[head]}
+    assert 'run loop review' in loop('ship-gate','--no-ci',ok=False).stderr
+    assert 'note: feature.txt:1 Export may drop rows' in review({**clean_report,'findings':[note]})
+    assert evidence('review')['reviewer'] == 'SubagentOne' and recorded_state()['failures'] == {}
+    print('PASS a subagent review covers one commit, and each blocker needs a reproduction')
+
     change_pr(mergeable='UNKNOWN',mergeStateStatus='BLOCKED')
     assert 'base branch policy' in loop('ship-gate','--no-ci',ok=False).stderr
     change_pr(**good)
+    assert '8' not in load()['comments']
     loop('ship-gate','--no-ci')
+    loop('ship-gate','--no-ci')
+    published, = load()['comments']['8']
+    assert '| `BC-1` | `C1` pass | `bc-1` |' in published['body'], published['body']
+    assert '- `feature.txt`: `Export may drop rows`' in published['body']
+    assert 'More attempts allowed: `Try the other parser`' in published['body'] and str(root) not in published['body']
     assert 'ready at' in loop('where').stdout
     change_pr(baseRefOid=base)
     assert 'reviewed base' in loop('ship-gate','--no-ci',ok=False).stderr
@@ -600,21 +674,18 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     legacy_state = json.loads(state.read_text())
     legacy_state['evidence_review']['file'] = str(legacy_review)
     legacy_state['evidence_review']['sha'] = run('git','hash-object','--no-filters','--',str(legacy_review)).stdout.strip()
-    legacy_state['evidence_review'].pop('base', None)
     state.write_text(json.dumps(legacy_state))
-    assert 'reviewed base' in loop('ship-gate','--no-ci',ok=False).stderr
-    loop('record-evidence','review','--commit',head,'--file',str(review))
+    assert 'code review does not pass' in loop('ship-gate','--no-ci',ok=False).stderr
+    review()
     loop('ship-gate','--no-ci')
     loop('prove-fail')
     assert 'did not cover the current deliberate breaks' in loop('ship-gate','--no-ci',ok=False).stderr
-    breaks_sha = json.loads(state.read_text())['evidence_breaks']['sha']
-    review_record['breaksSha'] = breaks_sha
-    review.write_text(json.dumps(review_record))
-    loop('record-evidence','review','--commit',head,'--file',str(review))
+    review()
     loop('ship-gate','--no-ci')
-    review.write_text(review.read_text() + chr(10))
+    review_file = Path(recorded_state()['evidence_review']['file'])
+    review_file.write_text(review_file.read_text() + chr(10))
     assert 'commit evidence differ' in loop('where',ok=False).stdout
-    loop('record-evidence','review','--commit',head,'--file',str(review))
+    review()
     data = load()
     data['checks'] = [{'name':'integration','bucket':'pass'}]
     write(data)
@@ -624,6 +695,7 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     loop('ship-gate','--required-check','integration')
     assert json.loads(state.read_text())['shipPass']['ci'] == [
         {'name':'integration','link':'https://ci.example.invalid/runs/1','workflow':None}]
+    assert '[`integration`](https://ci.example.invalid/runs/1)' in load()['comments']['8'][0]['body']
     assert 'ready at' in loop('where').stdout
     change_pr(reviewDecision='CHANGES_REQUESTED')
     assert 'live checks or commit evidence differ' in loop('where',ok=False).stdout
@@ -632,7 +704,21 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     data['checks'] = [{'name':'integration','bucket':'fail'}]
     write(data)
     assert 'live checks or commit evidence differ' in loop('where',ok=False).stdout
+    for _ in range(2):
+        assert 'Rerun the failed job once' in loop('ship-gate','--required-check','integration',ok=False).stderr
+    assert recorded_state()['failures'] == {'CI':[head]}
+    stopped = recorded_state()
+    stopped['failures']['CI'].append(base)
+    state.write_text(json.dumps(stopped))
+    assert 'CI failed on 2 commits' in loop('ship-gate','--required-check','integration',ok=False).stderr
     print('PASS readiness needs pinned evidence, live reviews, CI, and GitHub merge policy')
+
+    loop('allow-retry','--note','CI is fixed')
+    data = load()
+    data['checks'] = [{'name':'integration','bucket':'pass','link':'https://ci.example.invalid/runs/1'}]
+    write(data)
+    loop('ship-gate','--required-check','integration')
+    print('PASS two failed CI commits stop the run until the user allows more attempts')
 
     for path, text, message in (
             ('.github/workflows/ci.yml', 'on: push\n',

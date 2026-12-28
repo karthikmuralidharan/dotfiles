@@ -12,7 +12,9 @@
 #   bind-pr          -> bind an open PR to the approved run
 #   verify           -> run the approved plan's Run checks; record the result
 #   prove-fail       -> prove each check fails on its deliberate break
-#   record-evidence  -> record the code review for the current commit
+#   review --base SHA -> prepare the code review request for a fresh subagent
+#   record-review ID -> record the report that the subagent wrote
+#   allow-retry      -> record the user's approval of more fix attempts
 #   state-path        -> print the current branch state path
 #   ship-gate  ...    -> ship-gate.sh  (CI and review for the current PR head)
 #   analyze    ...    -> analyze.sh    (spec/plan/sub-issue consistency; reports only)
@@ -182,6 +184,8 @@ cmd_gate_pass() (
         {approved:true, at:(now|todate), note:$note, specHash:$hash} +
         (if $scope == null then {specFile:$file, reviewFile:$reviewFile, reviewHash:$reviewHash} else {scope:$scope} end)
     ')"
+    # The user just approved a plan, so earlier failed attempts no longer count.
+    [ "$n" = 2 ] || state_set_json failures '{}'
     if [ -n "$note" ]; then
         log "gate $n recorded as passed ($note)"
     else
@@ -247,6 +251,7 @@ cmd_verify() (
     branch="$(git branch --show-current)"
     [ -n "$branch" ] || die "check out the local work branch"
     run="$(run_identity "$branch")"
+    require_retry_budget "$branch"
     head="$(git rev-parse HEAD)"
     snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/loop-verify.XXXXXX")"
     trap 'rm -rf -- "$snapshot_dir"' EXIT
@@ -255,8 +260,16 @@ cmd_verify() (
     # A newer run replaces older results, so a failure cannot hide behind an earlier pass.
     state_set_json evidence_verify null "$branch"
     state_set_json evidence_breaks null "$branch"
-    file="$(python3 "$HERE/lib/verify.py" run --spec "$snapshot_dir/spec" --spec-hash "$spec_hash" --out "$out" --config "$_cfg")" ||
-        die "verification did not pass; evidence is in $out"
+    file="$(python3 "$HERE/lib/verify.py" run --spec "$snapshot_dir/spec" --spec-hash "$spec_hash" --out "$out" --config "$_cfg")" || file=""
+    if [ -f "$out/verify.json" ]; then
+        # Count each failed check against this commit. A pass clears its count.
+        state_set_json failures "$(jq -c --arg head "$head" --slurpfile record "$out/verify.json" '
+            $record[0] as $r |
+            ([$r.checks[] | {key:.id, ok:(.exitCode == 0)}] + [{key:"harness", ok:($r.harnessError == null)}]) as $results |
+            reduce $results[] as $x (.; if $x.ok then del(.[$x.key]) else .[$x.key] = ((.[$x.key] // []) + [$head] | unique) end)
+        ' <<<"$(state_read '.failures' '{}' "$branch")")" "$branch"
+    fi
+    [ -n "$file" ] || die "verification did not pass; evidence is in $out"
     hash="$(git hash-object --no-filters -- "$file")"
     [ "$head" = "$(git rev-parse HEAD)" ] && [ "$(approved_spec_hash "$branch")" = "$spec_hash" ] ||
         die "the commit or approved spec changed during verification"
@@ -298,57 +311,86 @@ cmd_prove_fail() (
     log "proved every deliberate break for $head; evidence: $file"
 )
 
-cmd_record_evidence() (
+# review — write the full review request for a fresh subagent and print its path.
+cmd_review() (
     require_config
-    local kind="${1:?use review}" head="" file="" hash run spec_hash="" review_base="" snapshot_dir breaks breaks_sha
-    shift
-    [ "$kind" = review ] || die "only review evidence is recorded by hand; use loop verify and loop prove-fail for checks"
-    while [ "$#" -gt 0 ]; do
-        case "$1" in
-            --commit) head="${2:?--commit requires a SHA}"; shift 2 ;;
-            --file) file="${2:?--file requires a path}"; shift 2 ;;
-            *) die "unexpected evidence argument: $1" ;;
-        esac
-    done
-    [ -n "$head" ] && [ "$head" = "$(git rev-parse HEAD)" ] || die "record evidence against the full current commit SHA"
-    [ -f "$file" ] || die "supply the evidence JSON file with --file"
-    file="$(cd "$(dirname "$file")" && pwd)/$(basename "$file")"
-    spec_hash="$(approved_spec_hash)"
-    run="$(run_identity "$(git branch --show-current)")"
-    breaks="$(state_read '.evidence_breaks' '' "$(git branch --show-current)")"
-    breaks_sha="$(jq -er --arg head "$head" --arg run "$run" 'select(.head == $head and .run == $run) | .sha' <<<"$breaks")" ||
-        die "run loop verify and loop prove-fail for commit $head before the code review is recorded"
-    snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/loop-evidence.XXXXXX")"
+    [ "$#" -eq 2 ] && [ "$1" = --base ] && [[ "$2" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]] ||
+        die "usage: loop review --base <full merge-base SHA>"
+    local base="$2" branch head run record breaks_file breaks_sha spec_hash snapshot_dir out
+    branch="$(git branch --show-current)"
+    [ -n "$branch" ] || die "check out the local work branch"
+    run="$(run_identity "$branch")"
+    require_retry_budget "$branch"
+    head="$(git rev-parse HEAD)"
+    record="$(state_read '.evidence_breaks' '' "$branch")"
+    breaks_file="$(jq -er --arg head "$head" --arg run "$run" 'select(.head == $head and .run == $run) | .file' <<<"$record")" ||
+        die "run loop verify and loop prove-fail for commit $head before the code review"
+    breaks_sha="$(jq -er '.sha' <<<"$record")"
+    [ -f "$breaks_file" ] && [ "$(git hash-object --no-filters -- "$breaks_file")" = "$breaks_sha" ] ||
+        die "the prove-fail evidence changed; run loop prove-fail again"
+    verify_git_history || die "cannot review a change with altered Git history"
+    git merge-base --is-ancestor "$base" "$head" 2>/dev/null ||
+        die "the review base must be an available ancestor of the reviewed commit"
+    snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/loop-review.XXXXXX")"
     trap 'rm -rf -- "$snapshot_dir"' EXIT
-    cp -- "$file" "$snapshot_dir/evidence"
-    hash="$(git hash-object --no-filters -- "$snapshot_dir/evidence")"
-    jq -se --arg head "$head" --arg spec "$spec_hash" --arg breaks "$breaks_sha" '
-        def text: type == "string" and test("[^[:space:]]");
-        length == 1 and (.[0] | .status == "pass" and (.summary | text) and
-            .reviewerType == "subagent" and (.reviewer | text) and
-            .reviewedHead == $head and .specHash == $spec and .unresolvedBlockers == 0 and
-            .breaksSha == $breaks and
-            (.reviewedBase | type == "string" and test("^([a-f0-9]{40}|[a-f0-9]{64})$")) and
-            (.scope | type == "array") and
-            ((["approved-spec", "implementation-diff", "deliberate-breaks"] - .scope) | length == 0))
-    ' "$snapshot_dir/evidence" >/dev/null || die "invalid review evidence; see the operations guide"
-    review_base="$(jq -er '.reviewedBase' "$snapshot_dir/evidence")"
-    verify_git_history || die "cannot record code review with altered Git history"
-    git merge-base --is-ancestor "$review_base" "$head" 2>/dev/null ||
-        die "reviewed base must be an available ancestor of the reviewed commit"
-    [ "$hash" = "$(git hash-object --no-filters -- "$file")" ] &&
-        [ "$head" = "$(git rev-parse HEAD)" ] || die "evidence or commit changed while checking it"
-    [ "$(approved_spec_hash)" = "$spec_hash" ] || die "approved spec changed while checking review evidence"
-    [ "$(state_read '.evidence_breaks' '' "$(git branch --show-current)")" = "$breaks" ] ||
-        die "the prove-fail evidence changed while checking review evidence"
+    spec_hash="$(approved_spec_snapshot "$snapshot_dir/spec" "$branch")"
+    out="$LOOP_DIR/evidence/$head/$(date -u +%Y%m%dT%H%M%SZ)-$$-review"
+    python3 "$HERE/lib/review.py" request --base "$base" --spec "$snapshot_dir/spec" --breaks "$breaks_file" --out "$out" ||
+        die "could not prepare the code review"
+    state_set_json evidence_review null "$branch"
+    state_set_json reviewRequest "$(jq -n --arg head "$head" --arg base "$base" --arg run "$run" --arg spec "$spec_hash" \
+        --arg breaks "$breaks_sha" --arg out "$out" '{head:$head,base:$base,run:$run,spec:$spec,breaks:$breaks,out:$out}')" "$branch"
+    log "give this request to a fresh subagent, then run loop record-review <agent id>"
+)
+
+# record-review — check and record the report for the current review request.
+cmd_record_review() (
+    require_config
+    [ "$#" -eq 1 ] && [[ "$1" =~ [^[:space:]] ]] || die "usage: loop record-review <agent id>"
+    local branch head run request out file hash
+    branch="$(git branch --show-current)"
+    [ -n "$branch" ] || die "check out the local work branch"
+    run="$(run_identity "$branch")"
+    head="$(git rev-parse HEAD)"
+    request="$(state_read '.reviewRequest' '' "$branch")"
+    jq -e --arg head "$head" --arg run "$run" --arg spec "$(approved_spec_hash "$branch")" \
+        --arg breaks "$(state_read '.evidence_breaks.sha' '' "$branch")" '
+        .head == $head and .run == $run and .spec == $spec and .breaks == $breaks
+    ' <<<"$request" >/dev/null || die "no review request covers commit $head and its current evidence; run loop review again"
+    out="$(jq -r '.out' <<<"$request")"
+    if ! file="$(python3 "$HERE/lib/review.py" record --out "$out" --reviewer "$1" --head "$head" \
+        --base "$(jq -r '.base' <<<"$request")" --spec-hash "$(jq -r '.spec' <<<"$request")" \
+        --breaks-sha "$(jq -r '.breaks' <<<"$request")")"; then
+        # Only a report with blockers counts as a failed attempt.
+        [ ! -f "$out/review.json" ] || record_failure review "$head" "$branch"
+        die "the code review did not pass; the report is in $out"
+    fi
+    hash="$(git hash-object --no-filters -- "$file")"
     state_set_json evidence_review "$(jq -n --arg head "$head" --arg file "$file" --arg sha "$hash" --arg run "$run" \
-        --arg base "$review_base" --arg breaks "$breaks_sha" '{head:$head,file:$file,sha:$sha,run:$run,base:$base,breaks:$breaks}')"
-    log "recorded $kind evidence for $head"
+        '{head:$head,file:$file,sha:$sha,run:$run}')" "$branch"
+    clear_failures review "$branch"
+    log "recorded the code review of $head"
+)
+
+# allow-retry — the user allows more fix attempts after a hard stop.
+cmd_allow_retry() (
+    require_config
+    [ "$#" -eq 2 ] && [ "$1" = --note ] && [[ "$2" =~ [^[:space:]] ]] || die "usage: loop allow-retry --note <reason>"
+    local branch failures
+    branch="$(git branch --show-current)"
+    state_file "$branch" >/dev/null || die "no active loop run; run loop start"
+    failures="$(state_read '.failures' '{}' "$branch")"
+    [ "$(jq 'length' <<<"$failures")" -gt 0 ] || die "no failed attempts are recorded"
+    state_set_json retryApprovals "$(jq -c --arg note "$2" --argjson failures "$failures" \
+        '. + [{at:(now|todate), note:$note, failures:$failures}]' \
+        <<<"$(state_read '.retryApprovals' '[]' "$branch")")" "$branch"
+    state_set_json failures '{}' "$branch"
+    log "more attempts allowed: $2"
 )
 
 sub="${1:-}"; shift || true
 case "$sub" in
-    start | gate-pass | name-branch | record-evidence | verify | prove-fail)
+    start | gate-pass | name-branch | verify | prove-fail | review | record-review | allow-retry)
         if [ -z "${LOOP_WRITE_LOCK:-}" ]; then
             exec python3 "$HERE/lib/with-lock.py" "$HERE/loop" "$sub" "$@"
         fi ;;
@@ -361,7 +403,9 @@ case "$sub" in
     find-epic) exec "$HERE/find-epic.sh" "$@";;
     sync)      exec "$HERE/sync.sh" "$@";;
     bind-pr)   exec "$HERE/sync.sh" bind-pr "$@";;
-    record-evidence) cmd_record_evidence "$@";;
+    review)    cmd_review "$@";;
+    record-review) cmd_record_review "$@";;
+    allow-retry) cmd_allow_retry "$@";;
     verify)    cmd_verify "$@";;
     prove-fail) cmd_prove_fail "$@";;
     name-branch) cmd_name_branch "$@";;

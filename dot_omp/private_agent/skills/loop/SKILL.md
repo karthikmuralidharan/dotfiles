@@ -58,8 +58,9 @@ commands, and quoted output.
 2. Implement the approved plan. Use the project’s normal entry points and existing test commands. Verify each plan item against its expected result.
 3. Commit, then run `loop verify`. It runs every Run command of the approved plan on the clean commit and records the result. Never write test evidence by hand. If a Run command is wrong, amend the spec and get a new approval.
 4. For each behaviour criterion, write a deliberate break under `.loop/breaks/`, then run `loop prove-fail`. Each break must make its criterion's check fail at the named test or assertion. If a check still passes, tighten the check, not the break. [Break format](~/.omp/agent/skills/loop/references/operations.md#prove-that-each-check-can-fail)
-5. After each implementation round, get a code review from a fresh, read-only subagent. Give it the approved spec, worktree, exact commit and diff range, and the recorded breaks. Follow [code review](~/.omp/agent/skills/loop/references/code-review.md). Do not reuse the authoring session, a design reviewer, or a resumed review context.
-6. Fix actionable findings. Each new commit needs `loop verify`, `loop prove-fail`, and a fresh subagent review of the final commit. Record the review with `loop record-evidence review`. [Evidence format](~/.omp/agent/skills/loop/references/operations.md#record-evidence)
+5. After each implementation round, run `loop review --base <merge-base SHA>`. Give the printed request to a fresh `reviewer` subagent, without your own summary. Then run `loop record-review <agent id>`. Follow [code review](~/.omp/agent/skills/loop/references/code-review.md). Show the user every note.
+6. Fix each blocker in a new commit. Each new commit needs `loop verify`, `loop prove-fail`, and a review by a new subagent.
+7. If the loop says "stop changing code", stop. Report the failure, what you tried, and the next hypothesis. Run `loop allow-retry --note <reason>` only after the user agrees. [Limits](~/.omp/agent/skills/loop/references/operations.md#stop-after-repeated-failures)
 
 ## 4. Open the PR and stay with it
 
@@ -67,5 +68,5 @@ commands, and quoted output.
 2. Run `loop bind-pr --pr <number> --base <branch>`. Use `--mode partial` for a partial PR and `--head-repo <owner/repo>` for an intended fork. Then run `loop sync auto-status --pr <number>`.
    Review the PR’s comments and threads. If the repository expects a bot review, wait for its result on the current PR head.
 3. After each push, run the [ship gate](~/.omp/agent/skills/loop/references/operations.md#check-the-pr). Inspect failures, fix them, and check again. If fixes fail the same check, use the [failure diagnosis guide](~/.omp/agent/skills/loop/references/integration-testing.md#diagnose-repeated-failures). Report any external dependency or review decision that blocks further progress. If the gate reports that verification infrastructure changed, stop and tell the user. A human must review and merge that PR.
-4. Verify that the independent review covers the final head. If later fixes changed the diff, start a fresh subagent to review the full final diff. Run `loop where` before reporting readiness.
+4. Verify that the independent review covers the final head. If later fixes changed the diff, get a new review of the full final diff. The ship gate publishes the evidence as a PR comment. Run `loop where` before reporting readiness.
 5. Record the approved behavior criteria that the evidence supports. After the PR merges, run `loop sync auto-status --pr <number>` again and verify the Jira status.

@@ -150,7 +150,7 @@ commit needs all three again.
 
 1. `loop verify` runs the checks.
 2. `loop prove-fail` shows that the checks can fail.
-3. `loop record-evidence review` records the independent code review.
+3. `loop review` and `loop record-review` record the independent code review.
 
 ### Verify the commit
 
@@ -162,6 +162,54 @@ the command records no pass. Each check has a time limit of 1800 seconds. To
 change it, set `verify.timeoutSeconds` in `.loop/config.json`. A check that
 runs out of time fails. Each new run replaces the earlier result. You cannot
 record test evidence by hand.
+
+If a check fails, the command runs it once more on the same commit. A check
+that passes the second time counts as a pass and is recorded as flaky. Do not
+change the code for a flaky check. Tell the user about it.
+
+### Start the app for the checks
+
+If the checks need a running app, describe it in `.loop/config.json`:
+
+```json
+{
+  "verify": {
+    "harness": {
+      "launch": "./scripts/verify/launch.sh",
+      "doctor": "curl -fsS http://localhost:8080/healthz",
+      "cleanup": "./scripts/verify/cleanup.sh",
+      "readySeconds": 120
+    }
+  }
+}
+```
+
+- `launch` starts the app. It can keep running, or start a service and exit
+  with 0.
+- `doctor` passes only when the app is ready.
+- `cleanup` is optional. The loop stops the launched process itself. Use
+  `cleanup` for what remains, such as containers and test data.
+
+The loop starts the app before the checks and always stops it after them. For
+`loop prove-fail`, it starts the app again in each disposable worktree, so the
+app contains the break. If `doctor` passes before the launch, an older instance
+is running, and the command stops. Drive the app through its real entry points
+in the **Run** commands. Add the harness scripts to `verify.protectedPaths`.
+
+### Stop after repeated failures
+
+The loop counts the commits on which each check fails. Another failure on the
+same commit does not count again, and a pass clears the count. The loop stops
+after these limits:
+
+- Three commits for one check, for the harness, or for the code review.
+- Two commits for CI.
+
+Then `loop verify`, `loop review`, and the ship gate do not run. Stop
+changing code. Give the user a short report: the failing check, what you tried,
+the assumption behind each fix, and the next hypothesis. If the user agrees to
+more attempts, run `loop allow-retry --note <reason>`. A new gate 1 approval
+also clears the counts.
 
 ### Prove that each check can fail
 
@@ -206,34 +254,15 @@ Some projects need dependencies in each worktree. Set `verify.setup` in
 
 ### Record the code review
 
-Follow [code review](code-review.md) and save a record like:
+Run `loop review --base <merge-base SHA>`, give the printed request to a fresh
+subagent, and then run `loop record-review <agent id>`. See
+[code review](code-review.md). If you run `loop prove-fail` again, get a new
+review too.
 
-```json
-{
-  "status": "pass",
-  "reviewerType": "subagent",
-  "reviewer": "reviewer-run-id",
-  "reviewedBase": "full-reviewed-merge-base-sha",
-  "reviewedHead": "full-reviewed-commit-sha",
-  "specHash": "approved-spec-git-blob-hash",
-  "breaksSha": "git-blob-hash-of-the-recorded-breaks.json",
-  "scope": ["approved-spec", "implementation-diff", "deliberate-breaks"],
-  "unresolvedBlockers": 0,
-  "summary": "Reviewed the final commit against the approved spec."
-}
-```
-
-Run `loop record-evidence review --commit <sha> --file <review.json>`. The
-command requires the current commit, the approved spec, and the recorded
-prove-fail evidence, and pins the record. `breaksSha` must name the Git blob
-hash of the `breaks.json` that `loop prove-fail` recorded for this commit.
-Find it in `loop state-path` under `evidence_breaks.sha`. If you run
-`loop prove-fail` again, get a fresh review.
 The ship gate compares the reviewed base with the PR's current merge base. If
 the commits are not available locally, fetch them before running the gate. A
 shallow repository, replacement ref, or legacy graft can yield a wrong merge
 base. The gate refuses such history. Ask the user before changing it.
-The CLI cannot verify the reviewer's identity or that its context was fresh.
 
 ## Check the PR
 
@@ -242,6 +271,14 @@ Use `loop ship-gate --required-check '<job name>'` after a push. Repeat the flag
 The command checks the bound head, the verify, prove-fail, and review
 evidence, GitHub merge state, and review threads. It checks the named CI jobs
 on the head commit and records the link to each passing CI run.
+
+If a CI job fails, rerun that job once on the same commit before you change
+code. If it passes, tell the user that it is flaky.
+
+When every check passes, the gate writes an evidence comment on the PR. It
+updates the same comment on later passes, and GitHub keeps the edit history.
+The comment lists each criterion with its checks and breaks, the CI runs, and
+the review notes.
 
 The ship gate also checks the diff from the PR merge base:
 

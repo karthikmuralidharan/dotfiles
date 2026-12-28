@@ -72,6 +72,8 @@ returned to callers, and the number of external effects.
 
 Keep the harness repeatable. Start the dependencies that the test needs,
 wait for readiness, isolate test data, and clean up after each scenario.
+If the checks need a running app, let the loop
+[start and stop it](operations.md#start-the-app-for-the-checks).
 If the harness uses test images or versions, pin them. Do not send test
 traffic or test telemetry to production services.
 
@@ -79,7 +81,9 @@ traffic or test telemetry to production services.
 
 If two fixes rely on the same assumption and both fail the same check, state
 the assumption. Find an observation that would disprove it. Test it directly
-and record the result before you choose the next fix.
+and record the result before you choose the next fix. The loop
+[stops the run](operations.md#stop-after-repeated-failures) if the same check
+keeps failing.
 
 ## Completion evidence
 
