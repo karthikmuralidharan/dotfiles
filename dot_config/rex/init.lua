@@ -1,0 +1,1 @@
+require("plannotator.annotate").setup{}
