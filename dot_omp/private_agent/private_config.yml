@@ -48,6 +48,7 @@ skills:
   enablePiUser: false
   enablePiProject: false
   customDirectories:
+    - ~/.omp/agent/skills
     - ~/.omp/agent/managed-skills
 composer:
   shape: band
