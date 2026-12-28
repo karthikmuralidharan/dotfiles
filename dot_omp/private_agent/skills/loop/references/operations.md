@@ -41,7 +41,9 @@ To keep existing tickets, approve their exact numbers and reviewed body.
 
 ## Approve the spec
 
-Complete the independent [design review](design-review.md) first. Save the
+Complete the independent [design review](design-review.md) first. Run
+`loop design-round --spec-file .loop/spec.md` before each review; it allows
+[three rounds](design-review.md#stop-after-three-rounds). Save the
 passing JSON record in `.loop/` and show its findings with the spec and plan.
 After the user approves, run:
 

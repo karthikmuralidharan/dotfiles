@@ -203,6 +203,10 @@ require_gate() {
 RETRY_SPENT='to_entries[] | select((.value | length) >= (if .key == "CI" then 2 else 3 end)) |
     "\(.key) failed on \(.value | length) commits"'
 
+# Spec versions that may get a design review before the user must decide.
+# shellcheck disable=SC2034 # used by loop and status.sh
+DESIGN_ROUND_LIMIT=3
+
 record_failure() {
     state_set_json failures "$(jq -c --arg key "$1" --arg head "$2" '.[$key] = ((.[$key] // []) + [$head] | unique)' \
         <<<"$(state_read '.failures' '{}' "$3")")" "$3"

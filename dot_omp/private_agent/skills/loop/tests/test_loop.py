@@ -268,6 +268,7 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
         (work/'.loop/design-review.json').write_text(json.dumps(review))
     def approve(work):
         write_design_review(work)
+        loop('design-round','--spec-file','.loop/spec.md',working=work)
         loop('gate-pass','1','--spec-file','.loop/spec.md','--review-file','.loop/design-review.json',working=work)
         loop('gate-pass','2','--scope-file','.loop/scope.json',working=work)
     def change_pr(**changes):
@@ -380,7 +381,22 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
         assert 'changed while it was being checked' in loop(
             *gate_one,'--review-file',str(design_review),ok=False,selected=change_env).stderr
     spec_path.write_text(saved_spec)
+    write_design_review(repo)
+    assert 'no counted design review round' in loop(*gate_one,'--review-file',str(design_review),ok=False).stderr
+    design_round = ('design-round','--spec-file','.loop/spec.md')
+    for number in (1, 2, 3):
+        spec_path.write_text(saved_spec + f'\nDraft {number}.\n')
+        for _ in range(2):
+            assert f'round {number} of 3' in loop(*design_round).stderr
+    assert 'design review rounds: 3 of 3 used' in loop('where').stdout
+    spec_path.write_text(saved_spec)
+    assert 'stop revising the spec' in loop(*design_round,ok=False).stderr
+    assert 'no counted design review round' in loop(*gate_one,'--review-file',str(design_review),ok=False).stderr
+    loop('allow-retry','--note','One more design round')
+    assert 'round 1 of 3' in loop(*design_round).stderr
     approve(repo)
+    assert 'design review rounds' not in loop('where').stdout
+    print('PASS a fourth design review round needs the user, and gate 1 accepts only a counted spec')
     saved_review = design_review.read_text()
     design_review.write_text(saved_review + '\n')
     assert 'gate 1: STALE' in loop('where',ok=False).stdout
@@ -531,7 +547,7 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     assert 'retries: STOPPED -- C1 failed on 3 commits' in loop('where').stdout
     assert 'usage' in loop('allow-retry','--note',' ',ok=False).stderr
     loop('allow-retry','--note','Try the other parser')
-    assert [item['note'] for item in recorded_state()['retryApprovals']] == ['Try the other parser']
+    assert [item['note'] for item in recorded_state()['retryApprovals']][-1] == 'Try the other parser'
     assert 'no failed attempts' in loop('allow-retry','--note','again',ok=False).stderr
     run('git','reset','-q','--hard',head)
     loop('verify')
@@ -891,6 +907,7 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     (repo/'.loop/spec.md').write_text(design_spec('A new approved spec.'))
     assert 'invalid design review' in loop(*gate_one,'--review-file',str(design_review),ok=False).stderr
     write_design_review(repo)
+    loop('design-round','--spec-file','.loop/spec.md')
     loop(*gate_one,'--review-file',str(design_review))
     assert 'gate 2: STALE' in loop('where',ok=False).stdout
     print('PASS reviewed issue bytes, exact child IDs, append-only links, and stale approval checks')

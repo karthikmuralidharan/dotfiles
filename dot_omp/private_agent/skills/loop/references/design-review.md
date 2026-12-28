@@ -8,7 +8,8 @@ review with a self-check.
 ## Review scope
 
 Before dispatch, copy the draft to a new, read-only snapshot under `.loop/`.
-Compute its Git blob hash with `git hash-object --no-filters -- <snapshot>`.
+Run `loop design-round --spec-file <snapshot>`. It counts the round and prints
+the snapshot's Git blob hash.
 Check that the original has the same hash. Give the reviewer the snapshot path
 and hash, the worktree and revision, the relevant user decisions, and the paths
 it needs to start. If the reviewer can hash files, ask it to check the snapshot
@@ -39,6 +40,18 @@ The reviewer checks, at minimum:
   have explicit behavior when they apply.
 - Tests can exercise the policy independently and verify the production-facing
   flow with real in-repository collaborators.
+
+## Stop after three rounds
+
+Each spec version that gets a review is one round. Another review of the same
+version does not count again. `loop design-round` refuses a fourth version.
+Then stop revising. Show the user the open findings, what each round changed,
+and the decisions that you need. If the user agrees to more rounds, run
+`loop allow-retry --note <reason>`. This allows three more. Gate 1 also clears
+the count, and it accepts only a counted spec version.
+
+Collect all findings of a round and fix them together. Do not spend a round on
+one finding.
 
 ## Resolve findings and record evidence
 

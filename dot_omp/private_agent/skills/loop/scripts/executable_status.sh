@@ -51,6 +51,8 @@ else
     drift=1
 fi
 
+rounds="$(jq 'length' <<<"$(state_read '.designRounds' '[]' "$branch")")"
+[ "$rounds" -eq 0 ] || echo "design review rounds: $rounds of $DESIGN_ROUND_LIMIT used"
 spent="$(jq -r "$RETRY_SPENT" <<<"$(state_read '.failures' '{}' "$branch")")"
 [ -z "$spent" ] || echo "retries: STOPPED -- ${spent//$'\n'/, }; the user must allow more attempts"
 
