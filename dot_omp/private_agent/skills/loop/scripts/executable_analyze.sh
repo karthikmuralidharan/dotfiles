@@ -53,6 +53,8 @@ else
     n="${issue#\#}"
     body="$(gh issue view "$n" --repo "$GH_REPO" --json body -q .body)" ||
         die "could not read GH issue #$n"
+    # The technical plan is in the follow-up comment. Drop its marker line.
+    body+=$'\n\n'"$(plan_comment "$GH_REPO" "$n" | jq -r '.body | sub("^[^\n]*\n"; "")')"
     source="#$n"
 fi
 

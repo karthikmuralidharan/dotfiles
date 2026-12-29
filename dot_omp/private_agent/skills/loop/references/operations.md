@@ -43,18 +43,29 @@ scope file, give each existing sub-issue with its number.
 
 ## Draft in the GitHub issue
 
-Create the issue from the first version of the spec, and push each later one:
+Keep one local spec file. The loop splits it at `## Technical spec`:
+
+- The issue body holds the product spec and the behaviour criteria.
+- One follow-up comment holds the technical spec and the plan. The loop edits
+  this comment in place.
+
+Create the issue from the first product page, and push each later version:
 
 ```bash
 loop draft push --title "Export reports" --body-file .loop/spec.md
-loop draft push --body-file .loop/spec.md
 loop draft comments
+loop approve-product --note "Reviewed with the user"
+loop draft push --body-file .loop/spec.md
 ```
+
+Run `loop approve-product` only after the user reviewed the page on the issue.
+Before that, a push updates the page and holds the technical plan back. If the
+page changes later, the user reviews it again before the plan can move on.
 
 The issue has the `loop:draft` label until you publish the plan. To adopt an
 existing issue, run `loop draft pull --gh <number> --body-file .loop/spec.md`.
 
-If someone edited the issue on GitHub, the push stops and shows the difference.
+If someone edited the page or the plan comment on GitHub, the push stops and shows the difference.
 Pull the live text into a new file, merge it into the spec, and push again:
 
 ```bash
@@ -91,7 +102,8 @@ loop approve --review-file .loop/design-review.json --scope-file .loop/scope.jso
 
 The command checks these points:
 
-- The live issue shows exactly this version of the spec.
+- The user reviewed this version of the product page.
+- The issue body and the plan comment show exactly this version of the spec.
 - The design review names a subagent, covers all three sections, has no
   unresolved blockers, and names the exact spec hash.
 - Each behaviour criterion has an ID and a **Run** command that covers it. See

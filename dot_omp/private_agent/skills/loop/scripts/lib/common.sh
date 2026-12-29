@@ -266,6 +266,32 @@ github_body_matches() {
     ' <<<"$data" >/dev/null
 }
 
+# split_spec FILE DIR — write product.md for the issue body, and plan.md for
+# the follow-up comment. plan.md is empty when there is no technical spec yet.
+split_spec() {
+    python3 "$(dirname "$LOOP_VERIFY")/spec-structure.py" --split "$2" <"$1"
+}
+
+# plan_comment REPO NUMBER — print the comment that holds the technical plan.
+plan_comment() {
+    gh api --paginate --slurp "repos/$1/issues/$2/comments" |
+        jq -c 'first(.[][] | select((.body // "") | startswith("<!-- loop-plan -->"))) // empty | {id, body}'
+}
+
+# issue_shows_spec REPO NUMBER ISSUE FILE MARKER — compare both parts.
+issue_shows_spec() (
+    parts="$(mktemp -d "${TMPDIR:-/tmp}/loop-parts.XXXXXX")" || exit 1
+    trap 'rm -rf -- "$parts"' EXIT
+    split_spec "$4" "$parts" && github_body_matches "$3" "$parts/product.md" "$5" || exit 1
+    comment="$(plan_comment "$1" "$2")" && [ -n "$comment" ] || exit 1
+    github_body_matches "$comment" "$parts/plan.md" ""
+)
+
+# product_is_approved PRODUCT-FILE — the user reviewed this product page.
+product_is_approved() {
+    [ "$(git hash-object --no-filters -- "$1")" = "$(state_read '.product.hash')" ]
+}
+
 # Check that the live issue still has the approved title and text.
 approved_parent() {
     local scope="$1" branch="${2:-}" data="${3:-}" number operation
@@ -276,9 +302,9 @@ approved_parent() {
     [ "$(jq -er '.title' <<<"$data")" = "$(jq -er '.title' <<<"$scope")" ] ||
         die "the title of issue #$number differs from the approved title"
     operation="$(state_read '.draft.operation' '' "$branch")"
-    github_body_matches "$data" "$(state_read '.approval.specFile' '' "$branch")" \
+    issue_shows_spec "$(jq -er .repo <<<"$scope")" "$number" "$data" "$(state_read '.approval.specFile' '' "$branch")" \
         "${operation:+<!-- loop-operation:$operation -->}" ||
-        die "the text of issue #$number differs from the approved plan"
+        die "the text or plan comment of issue #$number differs from the approved plan"
     printf '%s\n' "$number"
 }
 

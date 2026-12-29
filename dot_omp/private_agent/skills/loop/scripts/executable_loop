@@ -6,6 +6,7 @@
 #   start [--new]    -> start a distinct run on the current branch
 #   design-round     -> count a design review round before its dispatch
 #   draft push|pull|comments -> keep the GitHub issue current while planning
+#   approve-product   -> record the user's review of the product page
 #   approve    ...    -> record the user's approval of the plan
 #   publish           -> create sub-issues and Jira tickets; name the branch
 #   find-epic  ...    -> find-epic.sh  (search parent epics to confirm)
@@ -123,6 +124,30 @@ cmd_design_round() (
     printf '%s\n' "$hash"
 )
 
+# approve-product — record that the user reviewed the product page on the
+# issue. The technical plan is posted only after this.
+cmd_approve_product() (
+    require_config
+    [ "$#" -eq 0 ] || { [ "$#" -eq 2 ] && [ "$1" = --note ]; } || die "usage: loop approve-product [--note TEXT]"
+    local file issue live operation parts
+    file="$(state_read '.draft.file')"
+    [ -n "$file" ] && [ -f "$file" ] || die "push the product page to its GitHub issue first with loop draft push"
+    parts="$(mktemp -d "${TMPDIR:-/tmp}/loop-product.XXXXXX")"
+    trap 'rm -rf -- "$parts"' EXIT
+    split_spec "$file" "$parts"
+    python3 "$HERE/lib/spec-structure.py" --product-only <"$parts/product.md" ||
+        die "the product page needs a nonempty Product spec and Behaviour criteria, before the Technical spec"
+    issue="$(state_read '.issue')"
+    issue="${issue#\#}"
+    live="$(gh issue view "$issue" --repo "$(gh_repo)" --json body)" || die "could not read issue #$issue"
+    operation="$(state_read '.draft.operation')"
+    github_body_matches "$live" "$parts/product.md" "${operation:+<!-- loop-operation:$operation -->}" ||
+        die "issue #$issue does not show this version of the product page; run loop draft push and review it again"
+    state_set_json product "$(jq -n --arg hash "$(git hash-object --no-filters -- "$parts/product.md")" --arg note "${2:-}" \
+        '{hash:$hash, at:(now|todate), note:$note}')"
+    log "approved the product page of #$issue"
+)
+
 # approve — record that a human approved the plan: the issue text, the
 # sub-issues, and the Jira epic. Nothing else is created before this.
 cmd_approve() (
@@ -168,11 +193,14 @@ cmd_approve() (
     jq -e --arg hash "$spec_hash" 'index([$hash])' <<<"$(state_read '.designRounds' '[]')" >/dev/null ||
         die "this spec version has no counted design review round; run loop design-round --spec-file before its review"
 
+    split_spec "$snapshot_dir/spec" "$snapshot_dir"
+    product_is_approved "$snapshot_dir/product.md" ||
+        die "the user has not reviewed this version of the product page; run loop approve-product after the review"
     issue="$(state_read '.issue')"
     issue="${issue#\#}"
     live="$(gh issue view "$issue" --repo "$(gh_repo)" --json number,title,body)" || die "could not read issue #$issue"
     operation="$(state_read '.draft.operation')"
-    github_body_matches "$live" "$snapshot_dir/spec" "${operation:+<!-- loop-operation:$operation -->}" ||
+    issue_shows_spec "$(gh_repo)" "$issue" "$live" "$snapshot_dir/spec" "${operation:+<!-- loop-operation:$operation -->}" ||
         die "issue #$issue does not show this version of the plan; run loop draft push and review it again"
     scope="$(jq -cse --arg repo "$(gh_repo)" --arg site "$JIRA_SITE" --arg project "$JIRA_PROJECT" \
         --argjson issue "$issue" --arg title "$(jq -er '.title' <<<"$live")" \
@@ -425,7 +453,7 @@ cmd_allow_retry() (
 
 sub="${1:-}"; shift || true
 case "$sub" in
-    start | design-round | approve | publish | name-branch | verify | prove-fail | review | record-review | allow-retry)
+    start | design-round | approve-product | approve | publish | name-branch | verify | prove-fail | review | record-review | allow-retry)
         if [ -z "${LOOP_WRITE_LOCK:-}" ]; then
             exec python3 "$HERE/lib/with-lock.py" "$HERE/loop" "$sub" "$@"
         fi ;;
@@ -435,6 +463,7 @@ case "$sub" in
     start)     cmd_start "$@";;
     design-round) cmd_design_round "$@";;
     draft)     cmd_draft "$@";;
+    approve-product) cmd_approve_product "$@";;
     approve)   cmd_approve "$@";;
     publish)   cmd_publish "$@";;
     config)    cmd_config "$@";;

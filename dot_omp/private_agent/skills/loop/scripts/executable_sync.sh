@@ -29,7 +29,8 @@ while [ "$#" -gt 0 ]; do
 done
 
 draft_copy=""
-trap '[ -z "$draft_copy" ] || rm -f "$draft_copy"' EXIT
+parts="$(mktemp -d "${TMPDIR:-/tmp}/loop-parts.XXXXXX")"
+trap 'rm -rf -- "$parts"; [ -z "$draft_copy" ] || rm -f "$draft_copy"' EXIT
 
 github_issue() {
     [[ "$1" =~ ^[1-9][0-9]*$ ]] || die "invalid GitHub issue number: $1"
@@ -106,10 +107,30 @@ draft_hash() {
     jq -ce '[.title, (.body // "")]' <<<"$1" | git hash-object --stdin
 }
 
-record_draft() { # file operation live-issue
+plan_hash() {
+    [ -z "$1" ] || jq -j '.body | gsub("\r\n"; "\n") | sub("\n+$"; "")' <<<"$1" | git hash-object --stdin
+}
+
+# An empty file hash means that GitHub does not have the whole file.
+record_draft() { # file operation live-issue plan-comment file-hash
     state_set_json draft "$(jq -n --arg file "$1" --arg operation "$2" --arg hash "$(draft_hash "$3")" \
-        --arg fileHash "$(git hash-object --no-filters -- "$1")" \
-        '{file:$file, operation:$operation, hash:$hash, fileHash:$fileHash}')"
+        --arg planHash "$(plan_hash "$4")" --arg fileHash "$5" \
+        '{file:$file, operation:$operation, hash:$hash, planHash:$planHash, fileHash:$fileHash}')"
+}
+
+# Keep the technical plan in one comment, and edit that comment in place.
+push_plan() {
+    local number="$1" comment="$2"
+    if [ -z "$comment" ]; then
+        # A repeat after a lost response finds this comment by its first line.
+        gh api -X POST "repos/$GH_REPO/issues/$number/comments" -f body="$(cat "$parts/plan.md")" >/dev/null
+    elif ! github_body_matches "$comment" "$parts/plan.md" ""; then
+        if [ "$(plan_hash "$comment")" != "$(state_read '.draft.planHash')" ]; then
+            diff -u --label "plan comment on #$number" --label "local plan" <(jq -r '.body' <<<"$comment") "$parts/plan.md" >&2 || true
+            die "the plan comment on #$number changed on GitHub since the last sync; run loop draft pull --body-file <new file> and merge the edit"
+        fi
+        gh api -X PATCH "repos/$GH_REPO/issues/comments/$(jq -r '.id' <<<"$comment")" -f body="$(cat "$parts/plan.md")" >/dev/null
+    fi
 }
 
 draft_path() {
@@ -119,15 +140,18 @@ draft_path() {
 }
 
 # Create the issue from the first draft, then push each later version to it.
+# The body holds the product page. The technical plan follows in one comment,
+# after the user has approved the product page.
 cmd_draft_push() {
-    local file title number operation marker="" live
+    local file title number operation marker="" live comment file_hash=""
     file="$(draft_path)"
     [ -s "$file" ] || die "draft file not found or empty: $file"
     state_file >/dev/null || start_run >/dev/null
     title="${ARGS[title]:-}"
     number="$(tracked_issue)"
     draft_copy="$(mktemp "${TMPDIR:-/tmp}/loop-draft.XXXXXX")"
-    cat -- "$file" >"$draft_copy"
+    split_spec "$file" "$parts"
+    cat -- "$parts/product.md" >"$draft_copy"
     if [ -z "$number" ]; then
         [ -n "$title" ] || die "a new issue needs --title; to adopt an issue, run loop draft pull --gh <number>"
         operation="$(operation_id draft "$(branch_run "$(git branch --show-current)")")"
@@ -139,7 +163,7 @@ cmd_draft_push() {
         record_created "$operation" "$number"
         live="$(github_issue "$number")"
         state_set issue "#$number"
-        record_draft "$file" "$operation" "$live"
+        record_draft "$file" "$operation" "$live" "" ""
         set_draft_label "$number" on
     else
         operation="$(state_read '.draft.operation')"
@@ -150,16 +174,26 @@ cmd_draft_push() {
         live="$(github_issue "$number")"
     fi
     [ -n "$title" ] || title="$(jq -er '.title' <<<"$live")"
-    if ! draft_is_live "$live" "$title" "$file" "$marker"; then
+    if ! draft_is_live "$live" "$title" "$parts/product.md" "$marker"; then
         if [ "$(draft_hash "$live")" != "$(state_read '.draft.hash')" ]; then
             diff -u --label "GitHub #$number" --label "$file" <(jq -r '.body // ""' <<<"$live") "$draft_copy" >&2 || true
             die "issue #$number changed on GitHub since the last sync; run loop draft pull --body-file <new file> and merge the edit"
         fi
         gh issue edit "$number" --repo "$GH_REPO" --title "$title" --body-file "$draft_copy" >/dev/null
         live="$(github_issue "$number")"
-        draft_is_live "$live" "$title" "$file" "$marker" || die "issue #$number changed during the push; pull it and try again"
+        draft_is_live "$live" "$title" "$parts/product.md" "$marker" || die "issue #$number changed during the push; pull it and try again"
     fi
-    record_draft "$file" "$operation" "$live"
+    comment="$(plan_comment "$GH_REPO" "$number")"
+    if [ ! -s "$parts/plan.md" ]; then
+        [ -n "$comment" ] || file_hash="$(git hash-object --no-filters -- "$file")"
+    elif product_is_approved "$parts/product.md"; then
+        push_plan "$number" "$comment"
+        comment="$(plan_comment "$GH_REPO" "$number")"
+        file_hash="$(git hash-object --no-filters -- "$file")"
+    else
+        warn "only the product page is on #$number; the technical plan waits until the user reviews that page and you run loop approve-product"
+    fi
+    record_draft "$file" "$operation" "$live" "$comment" "$file_hash"
     printf '#%s\n' "$number"
 }
 
@@ -167,9 +201,9 @@ draft_is_live() {
     [ "$(jq -er '.title' <<<"$1")" = "$2" ] && github_body_matches "$1" "$3" "$4"
 }
 
-# Read the issue into a file. This also adopts an existing issue.
+# Read the issue and its plan comment into a file. This also adopts an issue.
 cmd_draft_pull() {
-    local file number tracked live operation
+    local file number tracked live operation comment
     file="$(draft_path)"
     state_file >/dev/null || start_run >/dev/null
     tracked="$(tracked_issue)"
@@ -186,8 +220,10 @@ cmd_draft_pull() {
         (capture("\n<!-- loop-operation:(?<id>[a-f0-9]+) -->\n*$") | .id) // ""' <<<"$live")"
     jq -j '(.body // "") | gsub("\r\n"; "\n") | sub("\n*<!-- loop-operation:[a-f0-9]+ -->\n*$"; "") | sub("\n*$"; "\n")' \
         <<<"$live" >"$file"
+    comment="$(plan_comment "$GH_REPO" "$number")"
+    [ -z "$comment" ] || { printf '\n'; jq -j '.body | gsub("\r\n"; "\n") | sub("^[^\n]*\n"; "") | sub("\n*$"; "\n")' <<<"$comment"; } >>"$file"
     state_set issue "#$number"
-    record_draft "$file" "$operation" "$live"
+    record_draft "$file" "$operation" "$live" "$comment" "$(git hash-object --no-filters -- "$file")"
     printf '#%s\n' "$number"
 }
 

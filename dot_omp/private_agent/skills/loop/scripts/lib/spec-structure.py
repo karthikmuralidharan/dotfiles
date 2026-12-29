@@ -3,6 +3,7 @@
 
 from dataclasses import dataclass
 import json
+from pathlib import Path
 import re
 import sys
 
@@ -264,11 +265,33 @@ def check_contracts(tokens, kind):
             error(kind, f"{row[0]} needs a numeric consumer count")
 
 
+def split_parts(text):
+    """Split at the Technical spec heading: the issue body, then the plan comment."""
+    fence, lines = None, text.splitlines()
+    for index, line in enumerate(lines):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip():
+                fence = None
+        elif marker:
+            fence = marker[1]
+        elif re.match(r"^ {0,3}##[ \t]+Technical spec[ \t#]*$", line):
+            return "\n".join(lines[:index]).strip("\n"), "\n".join(lines[index:]).strip("\n")
+    return "\n".join(lines).strip("\n"), ""
+
+
+if "--split" in sys.argv[1:]:
+    target = Path(sys.argv[sys.argv.index("--split") + 1])
+    product_part, plan_part = split_parts(sys.stdin.read())
+    (target / "product.md").write_text(product_part + "\n")
+    (target / "plan.md").write_text(f"<!-- loop-plan -->\n{plan_part}\n" if plan_part else "")
+    sys.exit()
 strict = "--require-plan-evidence" in sys.argv[1:]
 scope_only = "--review-scope-only" in sys.argv[1:]
+product_only = "--product-only" in sys.argv[1:]
 checks_only = "--checks" in sys.argv[1:]
 source = sys.stdin.read().splitlines()
-body = list(markdown(source, ignore_comments=scope_only or checks_only))
+body = list(markdown(source, ignore_comments=scope_only or product_only or checks_only))
 if checks_only:
     groups = sections(body, 2)
     names = ("Behaviour criteria", "Plan")
@@ -281,9 +304,9 @@ if checks_only:
         plan = {"criteria": [], "checks": [], "testChanges": []}
     print(json.dumps({"findings": findings, **plan}))
     sys.exit(1 if findings else 0)
-if scope_only:
+if scope_only or product_only:
     groups = sections(body, 2)
-    names = ("Product spec", "Behaviour criteria", "Technical spec")
+    names = ("Product spec", "Behaviour criteria", *(() if product_only else ("Technical spec",)))
     valid = all(len(groups.get(name, [])) == 1 and prose(groups[name][0]) for name in names)
     sys.exit(0 if valid else 1)
 if any(t.is_code and not t.closed for t in body):

@@ -21,6 +21,8 @@ drift=0
 hash=""
 scope=""
 current_run=""
+product_at="$(state_read '.product.at' '' "$branch")"
+echo "product page: ${product_at:+reviewed at }${product_at:-not reviewed}"
 if [ "$(state_read '.approval.approved' false "$branch")" != true ]; then
     echo "plan: not approved"
 elif scope="$(approved_scope "$branch" 2>/dev/null)"; then

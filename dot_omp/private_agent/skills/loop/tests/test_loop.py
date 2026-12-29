@@ -282,6 +282,8 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     approval = ('approve','--review-file','.loop/design-review.json','--scope-file','.loop/scope.json')
     def approve(work, title='Export reports'):
         push(title,working=work)
+        loop('approve-product',working=work)
+        push(title,working=work)
         write_design_review(work)
         loop('design-round','--spec-file','.loop/spec.md',working=work)
         loop(*approval,working=work)
@@ -323,13 +325,18 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     assert 'push the plan to its GitHub issue first' in loop(*approval,ok=False).stderr
 
     assert 'needs --title' in loop('draft','push','--body-file','.loop/spec.md',ok=False).stderr
+    assert 'push the product page' in loop('approve-product',ok=False).stderr
+    spec_file = repo/'.loop/spec.md'
+    full_spec = spec_file.read_text()
+    product_part, plan_part = full_spec.split('## Technical spec\n')
+    plan_part = '## Technical spec\n' + plan_part
+    spec_file.write_text(product_part)
     push('Export reports',ok=False,mode='lose-github')
     assert event_count('github-create') == 1
     assert push('Export reports').stdout.strip() == '#212'
     assert event_count('github-create') == 1 and event_count('github-edit') == 0
     assert 'loop:draft' in load()['github']['212']['labels']
-    spec_file = repo/'.loop/spec.md'
-    first_draft = spec_file.read_text()
+    first_draft = product_part
     spec_file.write_text(first_draft + '\nA later draft.\n')
     loop('draft','push','--body-file','.loop/spec.md')
     assert 'A later draft.' in load()['github']['212']['body'] and event_count('github-edit') == 1
@@ -353,6 +360,47 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     data['comments'] = {}
     write(data)
     print('PASS the GitHub issue holds each draft, and an edit on GitHub is never overwritten')
+
+    def plan_comments():
+        return [row for row in load()['comments'].get('212',[]) if row['body'].startswith('<!-- loop-plan -->')]
+    draft = ('draft','push','--body-file','.loop/spec.md')
+    spec_file.write_text(full_spec)
+    assert 'the technical plan waits' in loop(*draft).stderr and plan_comments() == []
+    assert 'has changes that are not on GitHub' in loop('draft','pull','--body-file','.loop/spec.md',ok=False).stderr
+    assert 'product page: not reviewed' in loop('where').stdout
+    spec_file.write_text('## Product spec\nNo criteria yet.\n' + plan_part)
+    assert 'needs a nonempty Product spec and Behaviour criteria' in loop('approve-product',ok=False).stderr
+    spec_file.write_text(full_spec.replace('The approved report spec.','Another product.'))
+    assert 'does not show this version of the product page' in loop('approve-product',ok=False).stderr
+    spec_file.write_text(full_spec)
+    loop('approve-product','--note','Good page')
+    loop(*draft,ok=False,mode='lose-comment')
+    loop(*draft)
+    comment, = plan_comments()
+    assert comment['body'].strip() == '<!-- loop-plan -->\n' + plan_part.strip()
+    assert '## Technical spec' not in load()['github']['212']['body']
+    assert loop('draft','comments').stdout.strip() == '[]'
+    spec_file.write_text(full_spec.replace('The exporter owns the report.','The store owns the report.'))
+    loop(*draft)
+    comment, = plan_comments()
+    assert 'The store owns the report.' in comment['body'] and event_count('github-comment-edit') == 1
+    data = load()
+    data['comments']['212'][0]['body'] = comment['body'].replace('The store owns', 'A reviewer owns')
+    write(data)
+    spec_file.write_text(full_spec)
+    assert 'plan comment on #212 changed on GitHub' in loop(*draft,ok=False).stderr
+    loop('draft','pull','--body-file','.loop/remote-plan.md')
+    assert (repo/'.loop/remote-plan.md').read_text() == (
+        product_part + '\n' + plan_part.replace('The exporter owns', 'A reviewer owns'))
+    loop(*draft)
+    assert 'The exporter owns the report.' in plan_comments()[0]['body']
+    # A changed product page is pushed for review, and the plan comment waits.
+    spec_file.write_text(full_spec.replace('The approved report spec.','A wider product.') + '\nMore plan.\n')
+    assert 'the technical plan waits' in loop(*draft).stderr
+    assert 'A wider product.' in load()['github']['212']['body'] and 'More plan.' not in plan_comments()[0]['body']
+    spec_file.write_text(full_spec)
+    loop(*draft)
+    print('PASS the technical plan follows in one comment, only after the product page is reviewed')
 
     write_design_review(repo)
     design_review = repo/'.loop/design-review.json'
@@ -483,6 +531,11 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     assert 'differs from the approved plan' in loop('publish',ok=False).stderr
     assert 'does not show this version' in loop('design-round','--spec-file','.loop/spec.md') .stderr + loop(*approval,ok=False).stderr
     data['github']['212']['body'] = approved_body
+    approved_comment = data['comments']['212'][0]['body']
+    data['comments']['212'][0]['body'] = approved_comment + '\nChanged after approval'
+    write(data)
+    assert 'plan comment of issue #212 differs' in loop('publish',ok=False).stderr
+    data['comments']['212'][0]['body'] = approved_comment
     write(data)
     assert event_count('github-create') == 1 and event_count('jira-create') == 0
     assert 'publish: PENDING' in loop('where').stdout
@@ -518,7 +571,7 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     assert loop('state-path').stdout.strip() == path_before
     loop('publish')
     assert event_count('github-create') == 2 and event_count('jira-create') == 2 and event_count('jira-link') == 1
-    assert [len(load()['comments'][number]) for number in ('212','213')] == [1,1]
+    assert [len(load()['comments'][number]) for number in ('212','213')] == [2,1]
     assert 'loop:draft' not in load()['github']['212']['labels']
     tickets = load()['jira']
     assert tickets['ENG-52']['fields']['parent'] == {'key':'ENG-51'}
@@ -534,6 +587,7 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     def ticket_status(key='ENG-52'):
         return load()['jira'][key]['fields']['status']['name']
     assert reconcile() == ''
+    assert 'plan item has no sub-issue: Export the report.' in loop('analyze','--gh','212',ok=False).stdout
     child(title='Add CSV export',state='closed')
     before = load()
     preview = reconcile('--dry-run')
