@@ -1,38 +1,31 @@
 # Independent code review
 
-After each implementation round, get a code review from a fresh subagent. A
-fresh subagent does not have your conversation, so it judges the change and not
-your intentions. Do not resume an earlier reviewer, and do not reuse the design
-reviewer. If you cannot start a subagent, stop and tell the user.
+A fresh subagent does not have your conversation, so it judges the change and
+not your intentions.
 
-## Request the review
+1. Commit the change, then run `loop review`. It runs `loop verify` and
+   `loop prove-fail` if this commit has no results yet. Then it prints the path
+   of a request file with the spec, the full diff, the breaks, and the review
+   points.
+2. Give the request file to a new `reviewer` subagent. Do not resume an earlier
+   reviewer.
+3. Run `loop record-review <agent id>`. It checks the report, prints each
+   finding, and records the result for the commit.
 
-1. Commit the change. Run `loop verify` and `loop prove-fail` for that commit.
-2. Run `loop review --base <sha>`. Use the full SHA of the PR's merge base.
-   Without a PR, use the commit before the whole implementation. Do not review
-   only the latest fix.
-3. The command prints the path of a request file. The file names the approved
-   spec, the full diff, the recorded breaks, and the points to check.
-4. Start a fresh `reviewer` subagent with this task only: "Read `<request file>`
-   and follow it." Do not add your own summary, opinion, or expected result.
+The review covers the whole change from the merge base with `gh.base`, or with
+the branch of the bound PR. If the PR will target another branch, or if `origin`
+is a fork, give its merge base with `--base <full SHA>`.
 
-The repository must not be shallow, and must have no replacement refs or legacy
-grafts. If it does, stop and ask the user how to get a clean history.
+## Handle the findings
 
-The reviewer runs code only in its own temporary checkout. It writes its report
-next to the request.
+- **Blockers.** Each one has a command and output that show the defect. Fix all
+  blockers in a new commit, and run `loop review` again.
+- **Notes.** Show every note to the user. A note can still be a real defect,
+  such as a race that is hard to reproduce. Fix a note only if the user agrees.
+- **Wrong blockers.** Explain why you think that the blocker is wrong, and let
+  the user decide.
+- **Invalid reports.** If the loop rejects the report, ask the same reviewer to
+  correct it. A blocker without a reproduction must get one or become a note.
 
-## Record the review
-
-Run `loop record-review <agent id>`. The command checks the report and records
-it for the commit. A blocker needs a reproduction: the command that the reviewer
-ran, and the output that shows the defect. The command rejects a blocker
-without one. Ask the same reviewer to add the reproduction or to change the
-finding to a note.
-
-- Fix each blocker in a new commit. Then run `loop verify`, `loop prove-fail`,
-  and a new review with a new subagent.
-- Show every note to the user. A note can still be a real defect. For example, a
-  race can be hard to reproduce. Do not fix a note unless the user agrees.
-- If you think that a blocker is wrong, explain why to the user and let the user
-  decide.
+If the loop reports a shallow repository, replacement refs, or grafts, stop and
+ask the user how to get a clean history.

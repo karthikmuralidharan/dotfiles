@@ -203,6 +203,18 @@ elif a == ['api','graphql']:
         }}}}])
 elif args and args[0]=='api' and args[1].startswith('repos/'):
     print(args[1].rsplit('/',1)[1])
+elif a == ['repo','view'] and value('--json') == 'defaultBranchRef':
+    print('main')
+elif a == ['pr','list']:
+    known = db.get('created',{}).get(value('--head'),{}).get('base') == value('--base')
+    gh_result([{'number':db['pr']['number']}] if known else [])
+elif a == ['pr','create']:
+    db.setdefault('created',{})[value('--head')] = {
+        'title':value('--title'),'base':value('--base'),'body':Path(value('--body-file')).read_text()}
+    event('pr-create')
+    if mode == 'lose-pr':
+        sys.exit(1)
+    print(f"https://github.com/org/test/pull/{db['pr']['number']}")
 elif a == ['pr','view']:
     item = db.get('prs',{}).get(args[2],db['pr'])
     gh_result(item)
@@ -260,32 +272,38 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
                      'grep -q enabled feature.txt && echo PASS-BC1 || { echo FAIL-BC1; exit 1; }')
     def design_spec(description):
         return (f'## Product spec\n{description}\n'
+                '### Functional requirements\n- Return a report.\n'
+                '### Non-functional requirements\n- A failed request creates no file.\n'
                 '## Behaviour criteria\n- [ ] BC-1: Given a request, when it succeeds, then return a report.\n'
-                '## Technical spec\nThe exporter owns the report.\n'
+                '## Technical spec\n### Architecture decision\n'
+                'The exporter owns the report. For example, it writes a CSV file.\n'
+                '### Data models\nNo changes.\n### Interfaces\nNo changes.\n'
+                '### Folder structure\n```text\nfeature.txt MOD\n```\n'
+                '### Workflows\n```mermaid\nsequenceDiagram\n    User->>Exporter: Export\n```\n'
                 '## Plan\n- [ ] Export the report.\n'
+                '  - **Verify** Run the check.\n'
                 f'  - **Run** `{check_command}`\n'
-                '  - **Covers** BC-1\n')
+                '  - **Covers** BC-1\n'
+                '  - **Expected** The check passes.\n')
     def configure(work):
         folder = work/'.loop'
         folder.mkdir()
         (folder/'config.json').write_text('{"gh":{"repo":"org/test"},"jira":{"site":"trusted.example.invalid","project":"ENG"}}')
         (folder/'spec.md').write_text(design_spec('The approved report spec.'))
         (folder/'scope.json').write_text('{"jira":{"epic":"ENG-17"},"subissues":["Add export"]}')
-    def write_design_review(work):
-        spec_hash = run('git','hash-object','--no-filters','--','.loop/spec.md',working=work).stdout.strip()
-        review = {'status':'pass', 'reviewerType':'subagent', 'reviewer':'reviewer-run-1',
-                  'specHash':spec_hash, 'scope':['product-spec','behaviour-criteria','technical-spec'],
-                  'unresolvedBlockers':0, 'summary':'Reviewed the product and technical design.'}
-        (work/'.loop/design-review.json').write_text(json.dumps(review))
+    design_report = {'inspected':True, 'summary':'Reviewed the product and technical design.', 'findings':[]}
+    def review_design(work, report=design_report, ok=True):
+        request = Path(loop('design-review',working=work).stdout.strip())
+        (request.parent/'report.json').write_text(json.dumps(report))
+        return loop('record-design-review','DesignReviewer',working=work,ok=ok).stderr
     def push(title, **kwargs):
         return loop('draft','push','--title',title,'--body-file','.loop/spec.md',**kwargs)
-    approval = ('approve','--review-file','.loop/design-review.json','--scope-file','.loop/scope.json')
+    approval = ('approve','--scope-file','.loop/scope.json')
     def approve(work, title='Export reports'):
         push(title,working=work)
         loop('approve-product',working=work)
         push(title,working=work)
-        write_design_review(work)
-        loop('design-round','--spec-file','.loop/spec.md',working=work)
+        review_design(work)
         loop(*approval,working=work)
     def change_pr(**changes):
         data = load()
@@ -320,9 +338,8 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     assert 'not available through MCP' in loop('sync','verify',ok=False).stderr
     config_path.write_text(saved_config)
     loop('sync','verify')
-    assert 'requires --review-file' in loop('approve',ok=False).stderr
-    write_design_review(repo)
-    assert 'push the plan to its GitHub issue first' in loop(*approval,ok=False).stderr
+    assert 'push the plan to its GitHub issue first' in loop('approve',ok=False).stderr
+    assert 'next: run loop start' in loop('where').stdout
 
     assert 'needs --title' in loop('draft','push','--body-file','.loop/spec.md',ok=False).stderr
     assert 'push the product page' in loop('approve-product',ok=False).stderr
@@ -367,7 +384,9 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     spec_file.write_text(full_spec)
     assert 'the technical plan waits' in loop(*draft).stderr and plan_comments() == []
     assert 'has changes that are not on GitHub' in loop('draft','pull','--body-file','.loop/spec.md',ok=False).stderr
-    assert 'product page: not reviewed' in loop('where').stdout
+    status = loop('where').stdout
+    assert 'product page: not reviewed' in status and 'ask the user to review the product page' in status
+    assert Path(status.split('read: ')[1].strip()).is_file()
     spec_file.write_text('## Product spec\nNo criteria yet.\n' + plan_part)
     assert 'needs a nonempty Product spec and Behaviour criteria' in loop('approve-product',ok=False).stderr
     spec_file.write_text(full_spec.replace('The approved report spec.','Another product.'))
@@ -402,28 +421,28 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     loop(*draft)
     print('PASS the technical plan follows in one comment, only after the product page is reviewed')
 
-    write_design_review(repo)
-    design_review = repo/'.loop/design-review.json'
     spec_path = repo/'.loop/spec.md'
     saved_spec = spec_path.read_text()
-    for bad_spec in ('## Product spec\nOnly a product spec.\n',
-                     '```md\n' + saved_spec + '```\n',
+    assert 'next: finish the spec, then run loop design-review' in loop('where').stdout
+    for bad_spec in (product_part,
+                     '~~~~md\n' + saved_spec + '~~~~\n',
                      '<!--\n' + saved_spec + '-->\n',
-                     saved_spec.replace('The exporter owns the report.', ''),
+                     product_part + '## Technical spec\n## Plan\n' + saved_spec.split('## Plan\n')[1],
                      saved_spec + '\n## Product spec\nDuplicate.\n',
                      '## Product spec\n<!-- TODO -->\n## Behaviour criteria\n<!-- TODO -->\n'
                      '## Technical spec\n<!-- more\nnotes -->\n'):
         spec_path.write_text(bad_spec)
-        write_design_review(repo)
-        assert 'reviewed sections' in loop(*approval,ok=False).stderr
+        assert 'reviewed sections' in loop('design-review',ok=False).stderr, bad_spec
     for bad_plan, message in ((saved_spec.replace('BC-1: ', ''), 'needs an ID'),
                               (saved_spec.replace('when it succeeds, ', ''), 'needs Given, When, and Then'),
                               (saved_spec.replace('  - **Covers** BC-1\n', ''), 'no Run command that covers it'),
-                              (saved_spec.split('## Plan')[0], 'one Plan heading')):
+                              (saved_spec.split('## Plan')[0], 'one Plan heading'),
+                              (saved_spec.replace('### Workflows', '### Flows'), 'expected one Workflows heading'),
+                              (saved_spec.replace('The approved report spec.', 'Another product.'),
+                               'has not reviewed this version of the product page')):
         spec_path.write_text(bad_plan)
-        write_design_review(repo)
-        result = loop(*approval,ok=False).stderr
-        assert 'spec needs a verification plan' in result and message in result, result
+        result = loop('design-review',ok=False).stderr
+        assert message in result, result
     scope_check = entry.parent/'lib/spec-structure.py'
     for prefix in ('```xml\n<!--\n```\n',
                    'Explain `<!--` literally.\n',
@@ -433,73 +452,46 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
                                input=prefix + saved_spec, text=True, capture_output=True)
         assert probe.returncode == 0, (prefix, probe.stderr)
     spec_path.write_text(saved_spec)
-    write_design_review(repo)
-    original_review = json.loads(design_review.read_text())
-    for change in ({'specHash':'wrong'}, {'status':'fail'}, {'reviewerType':'human'},
-                   {'reviewer':''}, {'scope':['product-spec']}, {'unresolvedBlockers':1},
-                   {'summary':''}, {'scope':'product-spec'}):
-        design_review.write_text(json.dumps({**original_review, **change}))
-        assert 'invalid design review' in loop(*approval,ok=False).stderr
-    invalid = {**original_review, 'status':'fail'}
-    design_review.write_text(json.dumps(invalid))
-    real_jq = shutil.which('jq', path=env['PATH'])
-    race_bin = root/'race-bin'
-    race_bin.mkdir()
-    race_jq = race_bin/'jq'
-    race_jq.write_text(f'''#!{sys.executable}
-import os, subprocess, sys
-from pathlib import Path
-args = sys.argv[1:]
-live = Path(os.environ['RACE_REVIEW'])
-if args and args[-1] == str(live) and '--arg' in args and 'hash' in args:
-    invalid = live.read_text()
-    live.write_text(os.environ['RACE_VALID'])
-    result = subprocess.run([os.environ['REAL_JQ'], *args])
-    live.write_text(invalid)
-    sys.exit(result.returncode)
-if args and args[-1].endswith('/review') and '--arg' in args and os.environ.get('MUTATE_TARGET'):
-    result = subprocess.run([os.environ['REAL_JQ'], *args])
-    with open(os.environ['MUTATE_TARGET'], 'a') as target:
-        target.write('\\n')
-    sys.exit(result.returncode)
-os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
-''')
-    race_jq.chmod(0o755)
-    race_env = dict(env, PATH=f'{race_bin}:{env["PATH"]}', REAL_JQ=real_jq,
-                    RACE_REVIEW=str(design_review), RACE_VALID=json.dumps(original_review))
-    assert 'invalid design review' in loop(*approval,
-                                           ok=False,selected=race_env).stderr
-    for target in (spec_path, design_review):
-        spec_path.write_text(saved_spec)
-        write_design_review(repo)
-        change_env = dict(race_env, MUTATE_TARGET=str(target))
-        assert 'changed while it was being checked' in loop(
-            *approval,ok=False,selected=change_env).stderr
-    spec_path.write_text(saved_spec)
-    write_design_review(repo)
-    assert 'no counted design review round' in loop(*approval,ok=False).stderr
-    design_round = ('design-round','--spec-file','.loop/spec.md')
-    for number in (1, 2, 3):
+    assert 'run loop design-review first' in loop('record-design-review','DesignReviewer',ok=False).stderr
+    assert 'no passing design review' in loop(*approval,ok=False).stderr
+    design_blocker = {'severity':'blocker','title':'A retry repeats the report','path':'feature.txt',
+                      'scenario':'A repeat after a timeout saves two reports.'}
+    for report, message in (({**design_report,'inspected':False}, 'could not finish the review'),
+                            ({'inspected':True,'summary':'Fine.'}, 'needs inspected, summary, and findings'),
+                            ({**design_report,'findings':[{**design_blocker,'scenario':''}]}, 'finding 1 needs'),
+                            ({**design_report,'findings':[design_blocker]}, 'fix all findings together')):
+        assert message in review_design(repo,report,ok=False), message
+    assert 'next: fix all findings of the design review together' in loop('where').stdout
+    assert 'no passing design review' in loop(*approval,ok=False).stderr
+    request = Path(loop('design-review').stdout.strip())
+    assert str(request.parent/'report.json') in request.read_text()
+    assert (request.parent/'spec.md').read_text() == saved_spec
+    assert 'next: give the design review request to a fresh subagent' in loop('where').stdout
+    spec_path.write_text(saved_spec + '\nA later edit.\n')
+    assert 'spec changed after the review request' in loop('record-design-review','DesignReviewer',ok=False).stderr
+    for number in (2, 3):
         spec_path.write_text(saved_spec + f'\nDraft {number}.\n')
         for _ in range(2):
-            assert f'round {number} of 3' in loop(*design_round).stderr
+            assert f'round {number} of 3' in loop('design-review').stderr
     assert 'design review rounds: 3 of 3 used' in loop('where').stdout
-    spec_path.write_text(saved_spec)
-    assert 'stop revising the spec' in loop(*design_round,ok=False).stderr
-    assert 'no counted design review round' in loop(*approval,ok=False).stderr
+    spec_path.write_text(saved_spec + '\nDraft 4.\n')
+    assert 'stop revising the spec' in loop('design-review',ok=False).stderr
     loop('allow-retry','--note','One more design round')
-    assert 'round 1 of 3' in loop(*design_round).stderr
+    assert 'round 1 of 3' in loop('design-review').stderr
+    spec_path.write_text(saved_spec)
     approve(repo)
-    assert 'design review rounds' not in loop('where').stdout
-    print('PASS a fourth design review round needs the user, and the approval accepts only a counted spec')
+    status = loop('where').stdout
+    assert 'design review rounds' not in status and 'next: run loop publish' in status
+    print('PASS a fourth design review round needs the user, and each version needs its own review')
+    state = Path(loop('state-path').stdout.strip())
+    design_review = Path(json.loads(state.read_text())['approval']['reviewFile'])
     saved_review = design_review.read_text()
     design_review.write_text(saved_review + '\n')
     assert 'plan: STALE' in loop('where',ok=False).stdout
     design_review.unlink()
     assert 'plan: STALE' in loop('where',ok=False).stdout
     design_review.write_text(saved_review)
-    state = Path(loop('state-path').stdout.strip())
-    print('PASS design review is required, scoped, tied to the spec, and pinned')
+    print('PASS the loop checks the spec, writes the design review request, and pins the recorded review')
 
     scope_file = repo/'.loop/scope.json'
     saved_scope = scope_file.read_text()
@@ -509,8 +501,6 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     def scope_result(settings, scope):
         config_path.write_text(json.dumps(settings))
         scope_file.write_text(json.dumps(scope))
-        write_design_review(repo)
-        loop('design-round','--spec-file','.loop/spec.md')
         result = subprocess.run([str(entry),*approval],cwd=repo,env=env,capture_output=True,text=True,timeout=25)
         return result.returncode == 0
     mapped, epic_scope = json.loads(saved_config), {'jira':{'epic':'ENG-17'},'subissues':[]}
@@ -529,7 +519,7 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     data['github']['212']['body'] = 'Changed after approval'
     write(data)
     assert 'differs from the approved plan' in loop('publish',ok=False).stderr
-    assert 'does not show this version' in loop('design-round','--spec-file','.loop/spec.md') .stderr + loop(*approval,ok=False).stderr
+    assert 'does not show this version' in loop(*approval,ok=False).stderr
     data['github']['212']['body'] = approved_body
     approved_comment = data['comments']['212'][0]['body']
     data['comments']['212'][0]['body'] = approved_comment + '\nChanged after approval'
@@ -616,14 +606,21 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     write(data)
     print('PASS the reconcile script corrects Jira from GitHub and changes nothing on a second run')
 
-    assert loop('check-names','ENG-51 feat: export reports').returncode == 0
+    assert 'next: implement the plan' in loop('where').stdout
+    run('git','init','-q','--bare',str(root/'origin.git'))
+    run('git','remote','add','origin',str(root/'origin.git'))
+    run('git','push','-q','origin',f'{base}:refs/heads/main')
+    (repo/'.loop/pr.md').write_text('Adds the report export.\n')
     good = load()['pr'].copy()
     change_pr(headRepositoryOwner={'login':'fork'})
     assert 'does not match the intended' in loop('bind-pr','--pr','7','--base','main',ok=False).stderr
     change_pr(**good)
     change_pr(body='~~~text' + chr(10) + 'Refs #212' + chr(10) + '~~~', closingIssuesReferences=[])
     assert 'does not match the intended' in loop('bind-pr','--pr','7','--base','main',ok=False).stderr
-    loop('bind-pr','--pr','7','--base','main','--mode','partial')
+    loop('open-pr','--title','feat: export reports','--body-file','.loop/pr.md','--base','main','--partial')
+    assert load()['created']['ENG-51-export'] == {
+        'title':'ENG-51 feat: export reports', 'base':'main', 'body':'Adds the report export.\n\n\nRefs #212\n'}
+    assert run('git','rev-parse','refs/remotes/origin/ENG-51-export').stdout.strip() == head
     change_pr(state='MERGED')
     loop('sync','jira')
     assert ticket_status('ENG-51') == 'In Progress'
@@ -733,7 +730,20 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
         result = loop('prove-fail',ok=False).stderr
         assert message in result, (name, result)
         assert_untouched()
-    define_break('bc-1', 'bc-1.patch', 'FAIL-BC1')
+    for old in list(breaks.iterdir()):
+        old.unlink()
+    add_break = ('add-break','BC-1','--failure','FAIL-BC1')
+    assert 'change the implementation' in loop(*add_break,ok=False).stderr
+    (repo/'feature.txt').write_text('disabled\n')
+    assert 'no approved check covers BC-9' in loop('add-break','BC-9','--failure','x',ok=False).stderr
+    assert 'choose the check for BC-1' in loop(*add_break,'--check','C7',ok=False).stderr
+    (repo/'stray.txt').write_text('uncommitted\n')
+    assert 'commit or remove everything else' in loop(*add_break,ok=False).stderr
+    (repo/'stray.txt').unlink()
+    assert (repo/'feature.txt').read_text() == 'disabled\n'
+    loop(*add_break)
+    assert sorted(path.name for path in breaks.iterdir()) == ['bc-1.json','bc-1.patch']
+    assert_untouched()
     loop('prove-fail')
     assert_untouched()
     assert 'run loop review' in loop('ship-gate','--no-ci',ok=False).stderr
@@ -767,7 +777,9 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     assert recorded_state()['failures']['harness'] == [head]
     config_path.write_text(json.dumps(config))
     loop('verify')
-    assert 'before the code review' in loop('review','--base',head,ok=False).stderr
+    assert recorded_state()['evidence_breaks'] is None
+    loop('review','--base',head)
+    assert evidence('breaks')['status'] == 'pass'
     loop('prove-fail')
     assert_untouched()
     print('PASS the harness starts a fresh app for the checks and always stops it')
@@ -791,7 +803,7 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     request_review()
     assert 'wrote no valid JSON report' in loop('record-review','SubagentOne',ok=False).stderr
     assert 'usage' in loop('record-review',ok=False).stderr
-    for report, message in (({**clean_report,'inspected':False}, 'could not inspect'),
+    for report, message in (({**clean_report,'inspected':False}, 'could not finish the review'),
                             ({'inspected':True,'summary':'Fine.'}, 'needs inspected, summary, and findings'),
                             ({**clean_report,'findings':[{**note,'severity':'blocker'}]}, 'blocker 1 needs a reproduction'),
                             ({**clean_report,'findings':[{**note,'scenario':''}]}, 'finding 1 needs')):
@@ -861,6 +873,12 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     assert json.loads(state.read_text())['shipPass']['ci'] == [
         {'name':'integration','link':'https://ci.example.invalid/runs/1','workflow':None}]
     assert '[`integration`](https://ci.example.invalid/runs/1)' in load()['comments']['8'][0]['body']
+    assert 'next: report that the PR is ready' in loop('where').stdout
+    assert 'set ci.requiredChecks' in loop('ship-gate',ok=False).stderr
+    config_path.write_text(json.dumps({**config, 'ci':{'requiredChecks':['integration']}}))
+    loop('ship-gate')
+    assert recorded_state()['shipPass']['requiredChecks'] == ['integration']
+    config_path.write_text(json.dumps(config))
     assert 'ready at' in loop('where').stdout
     change_pr(reviewDecision='CHANGES_REQUESTED')
     assert 'live checks or commit evidence differ' in loop('where',ok=False).stdout
@@ -1026,17 +1044,33 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     write(data)
     assert 'not the result of the approved child create' in loop('publish',ok=False).stderr
     scope_file.write_text('{"jira":null,"subissues":[{"title":"Use existing","issue":900}]}')
-    loop('design-round','--spec-file','.loop/spec.md')
     loop(*approval)
     assert loop('publish').stdout.strip() == '500-adopt-report'
     assert event_count('jira-create') == tickets and 'loop-operation' not in load()['github']['500']['body']
     assert 'jira: none' in loop('where').stdout
-    loop('check-names','feat: adopt the report')
+    change_pr(number=9,state='OPEN',title='feat: adopt the report',headRefName='500-adopt-report',headRefOid=head,
+              baseRefOid=base,closingIssuesReferences=[{'number':500,'url':'https://github.com/org/test/issues/500'}])
+    open_pr = ('open-pr','--title','feat: adopt the report','--body-file','.loop/pr.md','--base','main')
+    assert 'set gh.base' in loop('review',ok=False).stderr
+    # GitHub does not link an issue to a PR for another branch, so the PR only refers to it.
+    result = loop(*open_pr[:-1],'develop',ok=False,mode='lose-pr').stderr
+    assert 'only from its default branch' in result, result
+    assert load()['created']['500-adopt-report']['body'].endswith('\nRefs #500\n')
+    created = event_count('pr-create')
+    assert 'run loop open-pr again' in loop(*open_pr,ok=False,mode='lose-pr').stderr
+    assert loop(*open_pr).stdout.strip() == '#9' and event_count('pr-create') == created + 1
+    pull = load()['created']['500-adopt-report']
+    assert pull['title'] == 'feat: adopt the report' and pull['body'].endswith('\nCloses #500\n')
+    # One command runs the missing checks and finds the merge base of the bound PR.
+    shutil.rmtree(nested)
+    request = Path(loop('review').stdout.strip())
+    assert '+++ b/feature.txt' in (request.parent/'change.diff').read_text()
+    assert 'next: run loop review' in loop('where').stdout
     spec_file.write_text(design_spec('A new plan.'))
     assert 'plan: STALE' in loop('where',ok=False).stdout
-    assert 'invalid design review' in loop(*approval,ok=False).stderr
+    assert 'no passing design review' in loop(*approval,ok=False).stderr
     config_path.write_text(saved_config)
-    print('PASS an adopted issue keeps its identity, and a task without Jira uses the issue number')
+    print('PASS an adopted issue keeps its identity, and loop open-pr and loop review find their own inputs')
 
     draft = root / 'draft.md'
     fence = chr(96) * 3
@@ -1149,20 +1183,21 @@ store.write("report.csv", data)
     setup_repo = root/'setup-repo'
     setup_repo.mkdir()
     run('git','init','-q',working=setup_repo)
-    setup = subprocess.run([str(entry),'setup'],cwd=setup_repo,env=env,input='org/test\n\nENG\nn\n',
+    setup = subprocess.run([str(entry),'setup'],cwd=setup_repo,env=env,input='org/test\ndevelop\n\nENG\nn\n',
                            text=True,capture_output=True,timeout=25)
     assert setup.returncode == 0, setup.stderr
     setup_config = json.loads((setup_repo/'.loop/config.json').read_text())
     assert setup_config['jira'] == {'site':'trusted.example.invalid','project':'ENG','required':False}
+    assert setup_config['gh'] == {'repo':'org/test','base':'develop'}
     assert (setup_repo/'.gitignore').read_text().find('.loop/') >= 0
-    plain = subprocess.run([str(entry),'setup'],cwd=setup_repo,env=env,input='org/test\nn\n',
+    plain = subprocess.run([str(entry),'setup'],cwd=setup_repo,env=env,input='org/test\n\nn\n',
                            text=True,capture_output=True,timeout=25)
     assert plain.returncode == 0, plain.stderr
-    assert json.loads((setup_repo/'.loop/config.json').read_text()) == {'gh':{'repo':'org/test'}}
+    assert json.loads((setup_repo/'.loop/config.json').read_text()) == {'gh':{'repo':'org/test','base':'main'}}
     rejected_repo = root/'rejected-setup'
     rejected_repo.mkdir()
     run('git','init','-q',working=rejected_repo)
     rejected = subprocess.run([str(entry),'setup','--site','other.example.invalid'],cwd=rejected_repo,
-                              env=env,input='org/test\n',text=True,capture_output=True,timeout=25)
+                              env=env,input='org/test\n\n\n',text=True,capture_output=True,timeout=25)
     assert rejected.returncode != 0 and not (rejected_repo/'.loop/config.json').exists()
     print('PASS setup uses MCP site discovery without Jira credentials')

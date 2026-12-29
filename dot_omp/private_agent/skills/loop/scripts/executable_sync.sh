@@ -134,7 +134,7 @@ push_plan() {
 }
 
 draft_path() {
-    local file="${ARGS[body-file]:?--body-file required}"
+    local file="${ARGS[body-file]:-$(spec_path)}"
     [ -d "$(dirname "$file")" ] || die "folder not found: $(dirname "$file")"
     printf '%s/%s\n' "$(cd "$(dirname "$file")" && pwd)" "$(basename "$file")"
 }

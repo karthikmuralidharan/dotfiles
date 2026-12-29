@@ -4,7 +4,8 @@
 # Subcommands:
 #   setup            interactive first-time config -> .loop/config.json
 #   start [--new]    -> start a distinct run on the current branch
-#   design-round     -> count a design review round before its dispatch
+#   design-review    -> check the spec; prepare its review for a fresh subagent
+#   record-design-review ID -> record the report that the subagent wrote
 #   draft push|pull|comments -> keep the GitHub issue current while planning
 #   approve-product   -> record the user's review of the product page
 #   approve    ...    -> record the user's approval of the plan
@@ -12,17 +13,18 @@
 #   find-epic  ...    -> find-epic.sh  (search parent epics to confirm)
 #   sync jira  ...    -> reconcile Jira with GitHub (add --dry-run to preview)
 #   name-branch SLUG  -> rename a local branch with its Jira key or issue number
-#   check-names TITLE -> check the current branch and proposed PR title
-#   bind-pr          -> bind an open PR to the approved run
+#   open-pr          -> push the branch, open its PR, and bind it
+#   bind-pr          -> bind an existing PR to the approved run
 #   verify           -> run the approved plan's Run checks; record the result
+#   add-break BC-N   -> save the uncommitted change as a deliberate break
 #   prove-fail       -> prove each check fails on its deliberate break
-#   review --base SHA -> prepare the code review request for a fresh subagent
+#   review           -> run missing checks; prepare the code review request
 #   record-review ID -> record the report that the subagent wrote
 #   allow-retry      -> record the user's approval of more fix attempts
 #   state-path        -> print the current branch state path
 #   ship-gate  ...    -> ship-gate.sh  (CI and review for the current PR head)
 #   analyze    ...    -> analyze.sh    (spec/plan/sub-issue consistency; reports only)
-#   where            -> status.sh (run state vs. live gh/JIRA/git facts)
+#   where            -> status.sh (live state, the next step, and what to read)
 #   config           print resolved config
 #
 # The dot-folder .loop/ is fully local (gitignored). Nothing repo-specific
@@ -44,6 +46,8 @@ cmd_setup() {
     local gh_repo; gh_repo="$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || true)"
     read -r -p "GitHub repo [${gh_repo:-owner/name}]: " ans; gh_repo="${ans:-$gh_repo}"
     [ -n "$gh_repo" ] || die "GitHub repo is required"
+    local base; base="$(gh repo view "$gh_repo" --json defaultBranchRef -q .defaultBranchRef.name 2>/dev/null || true)"
+    read -r -p "Base branch for PRs [${base:-main}]: " ans; base="${ans:-${base:-main}}"
 
     local jira=null use required
     read -r -p "Mirror issues to Jira? [Y/n]: " use || true
@@ -74,8 +78,8 @@ cmd_setup() {
     fi
 
     # Write config (no secrets, no pinned epic — epics are chosen per task).
-    jq -n --arg repo "$gh_repo" --argjson jira "$jira" \
-        '{gh:{repo:$repo}} + (if $jira == null then {} else {jira:$jira} end)' > "$dir/config.json"
+    jq -n --arg repo "$gh_repo" --arg base "$base" --argjson jira "$jira" \
+        '{gh:{repo:$repo, base:$base}} + (if $jira == null then {} else {jira:$jira} end)' > "$dir/config.json"
     log "wrote $dir/config.json"
 
     # 5. Ensure the whole dot-folder is gitignored (local-only choice).
@@ -85,7 +89,7 @@ cmd_setup() {
         log "added .loop/ to .gitignore"
     fi
 
-    log "setup complete. Next: loop draft push --title <title> --body-file .loop/spec.md"
+    log "setup complete. Next: loop start"
 }
 
 cmd_config() {
@@ -107,21 +111,63 @@ cmd_start() {
     start_run
 }
 
-# design-round — count one design review round. Each spec version counts once,
-# so a repeated review of the same file is not a new round.
-cmd_design_round() (
+# check_spec FILE — the format checks that a spec must pass before its review.
+check_spec() {
+    local parser="$HERE/lib/spec-structure.py" result
+    python3 "$parser" --review-scope-only <"$1" ||
+        die "spec must contain the nonempty reviewed sections: Product spec, Behaviour criteria, and Technical spec"
+    result="$(python3 "$parser" --checks <"$1")" ||
+        die "spec needs a verification plan: $(jq -r '[.findings[].message] | join("; ")' <<<"$result")"
+    result="$(python3 "$parser" --require-plan-evidence <"$1")"
+    jq -e '.findings == []' <<<"$result" >/dev/null ||
+        die "spec format: $(jq -r '[.findings[].message] | join("; ")' <<<"$result")"
+}
+
+# design-review — check the spec, count the round, and write the full review
+# request for a fresh subagent. Each spec version counts once, so a repeated
+# review of the same version is not a new round.
+cmd_design_review() (
     require_config
-    [ "$#" -eq 2 ] && [ "$1" = --spec-file ] || die "usage: loop design-round --spec-file PATH"
-    [ -f "$2" ] || die "spec file not found: $2"
-    local hash rounds
-    hash="$(git hash-object --no-filters -- "$2")"
-    state_file >/dev/null || start_run >/dev/null
+    [ "$#" -eq 0 ] || die "usage: loop design-review"
+    local spec hash rounds snapshot_dir out
+    spec="$(spec_path)"
+    [ -s "$spec" ] || die "spec not found: $spec"
+    snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/loop-design.XXXXXX")"
+    trap 'rm -rf -- "$snapshot_dir"' EXIT
+    cp -- "$spec" "$snapshot_dir/spec.md"
+    check_spec "$snapshot_dir/spec.md"
+    split_spec "$snapshot_dir/spec.md" "$snapshot_dir"
+    product_is_approved "$snapshot_dir/product.md" ||
+        die "the user has not reviewed this version of the product page; run loop approve-product after the review"
+    hash="$(git hash-object --no-filters -- "$snapshot_dir/spec.md")"
     rounds="$(jq -c --arg hash "$hash" 'if index([$hash]) then . else . + [$hash] end' <<<"$(state_read '.designRounds' '[]')")"
     [ "$(jq 'length' <<<"$rounds")" -le "$DESIGN_ROUND_LIMIT" ] ||
         die "stop revising the spec: $DESIGN_ROUND_LIMIT design review rounds are used. Show the user the open findings and the decisions they need. If the user agrees to more rounds, run loop allow-retry --note <reason>"
+    out="$LOOP_DIR/evidence/design/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    python3 "$HERE/lib/review.py" design-request --spec "$snapshot_dir/spec.md" --out "$out" ||
+        die "could not prepare the design review"
     state_set_json designRounds "$rounds"
-    log "design review round $(jq 'length' <<<"$rounds") of $DESIGN_ROUND_LIMIT"
-    printf '%s\n' "$hash"
+    state_set_json designReview "$(jq -n --arg hash "$hash" --arg out "$out" '{hash:$hash, out:$out}')"
+    log "design review round $(jq 'length' <<<"$rounds") of $DESIGN_ROUND_LIMIT; give this request to a fresh subagent, then run loop record-design-review <agent id>"
+)
+
+# record-design-review — check and record the report for the current request.
+cmd_record_design_review() (
+    require_config
+    [ "$#" -eq 1 ] && [[ "$1" =~ [^[:space:]] ]] || die "usage: loop record-design-review <agent id>"
+    local request hash out file
+    request="$(state_read '.designReview')"
+    [ -n "$request" ] || die "run loop design-review first"
+    hash="$(jq -r '.hash' <<<"$request")"
+    out="$(jq -r '.out' <<<"$request")"
+    [ "$(git hash-object --no-filters -- "$(spec_path)")" = "$hash" ] &&
+        [ "$(git hash-object --no-filters -- "$out/spec.md")" = "$hash" ] ||
+        die "the spec changed after the review request; run loop design-review again"
+    file="$(python3 "$HERE/lib/review.py" design-record --out "$out" --reviewer "$1" --spec-hash "$hash")" ||
+        die "the design review did not pass; the report is in $out"
+    state_set_json designReview "$(jq -c --arg file "$file" --arg sha "$(git hash-object --no-filters -- "$file")" \
+        '. + {file:$file, sha:$sha}' <<<"$request")"
+    log "recorded the design review of $hash"
 )
 
 # approve-product — record that the user reviewed the product page on the
@@ -152,46 +198,30 @@ cmd_approve_product() (
 # sub-issues, and the Jira epic. Nothing else is created before this.
 cmd_approve() (
     require_config
-    local note="" review_file="" scope_file="" spec_file spec_hash review_hash snapshot_dir plan live issue operation scope epic
+    local note="" scope_file="$LOOP_DIR/scope.json" spec_file spec_hash review review_file review_hash snapshot_dir live issue operation scope epic
     while [ $# -gt 0 ]; do
         [ $# -ge 2 ] || die "missing value for $1"
         case "$1" in
         --note) note="$2" ;;
-        --review-file) review_file="$2" ;;
         --scope-file) scope_file="$2" ;;
-        *) die "usage: loop approve --review-file PATH --scope-file PATH [--note TEXT]" ;;
+        *) die "usage: loop approve [--scope-file PATH] [--note TEXT]" ;;
         esac
         shift 2
     done
-    [ -f "$review_file" ] || die "approve requires --review-file with the design review"
-    [ -f "$scope_file" ] || die "approve requires --scope-file with the sub-issues and Jira choice"
+    [ -f "$scope_file" ] || die "write the sub-issues and the Jira choice to $scope_file first"
     spec_file="$(state_read '.draft.file')"
     [ -n "$spec_file" ] && [ -f "$spec_file" ] || die "push the plan to its GitHub issue first with loop draft push"
-    review_file="$(cd "$(dirname "$review_file")" && pwd)/$(basename "$review_file")"
     snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/loop-review.XXXXXX")"
     trap 'rm -rf -- "$snapshot_dir"' EXIT
     cp -- "$spec_file" "$snapshot_dir/spec"
-    cp -- "$review_file" "$snapshot_dir/review"
     spec_hash="$(git hash-object --no-filters -- "$snapshot_dir/spec")"
-    review_hash="$(git hash-object --no-filters -- "$snapshot_dir/review")"
-    python3 "$HERE/lib/spec-structure.py" --review-scope-only < "$snapshot_dir/spec" ||
-        die "spec must contain the nonempty reviewed sections: Product spec, Behaviour criteria, and Technical spec"
-    plan="$(python3 "$HERE/lib/spec-structure.py" --checks < "$snapshot_dir/spec")" ||
-        die "spec needs a verification plan: $(jq -r '[.findings[].message] | join("; ")' <<<"$plan")"
-    jq -cse --arg hash "$spec_hash" '
-        def text: type == "string" and test("[^[:space:]]");
-        select(length == 1) | .[0] |
-        select(type == "object" and .status == "pass" and
-            .reviewerType == "subagent" and (.reviewer | text) and
-            .specHash == $hash and (.summary | text) and
-            .unresolvedBlockers == 0 and (.scope | type == "array") and
-            ((["product-spec", "behaviour-criteria", "technical-spec"] - .scope) | length == 0))
-    ' "$snapshot_dir/review" >/dev/null || die "invalid design review: require a passing subagent review of the current spec and all required sections, with no unresolved blockers"
-    [ "$(git hash-object --no-filters -- "$spec_file")" = "$spec_hash" ] &&
-        [ "$(git hash-object --no-filters -- "$review_file")" = "$review_hash" ] ||
-        die "spec or design review changed while it was being checked"
-    jq -e --arg hash "$spec_hash" 'index([$hash])' <<<"$(state_read '.designRounds' '[]')" >/dev/null ||
-        die "this spec version has no counted design review round; run loop design-round --spec-file before its review"
+    # A recorded review also proves that this version passed the format checks.
+    review="$(state_read '.designReview' '{}')"
+    review_file="$(jq -er --arg hash "$spec_hash" 'select(.hash == $hash) | .file' <<<"$review")" ||
+        die "no passing design review covers this spec version; run loop design-review"
+    review_hash="$(jq -r '.sha' <<<"$review")"
+    [ -f "$review_file" ] && [ "$(git hash-object --no-filters -- "$review_file")" = "$review_hash" ] ||
+        die "the design review record changed; run loop design-review again"
 
     split_spec "$snapshot_dir/spec" "$snapshot_dir"
     product_is_approved "$snapshot_dir/product.md" ||
@@ -238,7 +268,7 @@ cmd_draft() {
     local action="${1:-}"
     case "$action" in
         push | pull | comments) shift; exec "$HERE/sync.sh" "draft-$action" "$@" ;;
-        *) die "usage: loop draft push --body-file PATH [--title TEXT] | pull --body-file PATH [--gh N] | comments" ;;
+        *) die "usage: loop draft push [--title TEXT] [--body-file PATH] | pull [--gh N] [--body-file PATH] | comments" ;;
     esac
 }
 
@@ -251,6 +281,7 @@ cmd_publish() (
     [ -n "$slug" ] || slug="$(state_read '.approval.scope.title' | tr '[:upper:]' '[:lower:]' |
         sed -E 's/[^a-z0-9]+/-/g; s/^-+//' | cut -c1-50 | sed -E 's/-+$//')"
     cmd_name_branch "$slug"
+    "$HERE/analyze.sh" >&2 || warn "the plan and the live sub-issues differ; check the findings above"
 )
 
 cmd_name_branch() (
@@ -290,17 +321,50 @@ cmd_name_branch() (
     printf '%s\n' "$target"
 )
 
-cmd_check_names() {
+# open-pr — push the branch, open its PR with the right names, and bind it.
+# A repeat after a lost response finds the open PR and binds that one.
+cmd_open_pr() (
     require_config
-    [ "$#" -eq 1 ] || die "usage: loop check-names '<PR title>'"
-    local branch ticket
+    local title="" body_file="" base="" mode=full relation=Closes branch issue key number url copy
+    while [ $# -gt 0 ]; do
+        case "$1" in
+        --partial) mode=partial relation=Refs; shift; continue ;;
+        --title | --body-file | --base) [ $# -ge 2 ] || die "missing value for $1" ;;
+        *) die "usage: loop open-pr --title TEXT --body-file PATH [--base BRANCH] [--partial]" ;;
+        esac
+        case "$1" in --title) title="$2" ;; --body-file) body_file="$2" ;; --base) base="$2" ;; esac
+        shift 2
+    done
+    [[ "$title" =~ [^[:space:]] ]] && [ -s "$body_file" ] ||
+        die "usage: loop open-pr --title TEXT --body-file PATH [--base BRANCH] [--partial]"
     branch="$(git branch --show-current)"
     [ -n "$branch" ] || die "check out the local work branch"
-    ticket="$(work_key "$branch")"
-    branch_matches "$branch" "$ticket" || die "branch $branch must start with $ticket; run loop name-branch <slug>"
-    title_matches "$1" "$ticket" || die "PR title must start with $ticket"
-    log "branch and PR title match $ticket"
-}
+    run_identity "$branch" >/dev/null
+    key="$(work_key "$branch")"
+    branch_matches "$branch" "$key" || die "branch $branch must start with $key; run loop name-branch <slug>"
+    title_matches "$title" "$key" || title="$key $title"
+    issue="$(state_read '.issue')"
+    issue="${issue#\#}"
+    [ -n "$base" ] || base="$(base_branch "$branch")"
+    if [ "$mode" = full ] &&
+        [ "$(gh repo view "$(gh_repo)" --json defaultBranchRef -q .defaultBranchRef.name)" != "$base" ]; then
+        warn "GitHub closes issues only from its default branch, so this PR says Refs #$issue; close the issue after the merge if the plan is complete"
+        mode=partial relation=Refs
+    fi
+    git push -q -u origin "refs/heads/$branch:refs/heads/$branch" || die "could not push $branch to origin"
+    number="$(gh pr list --repo "$(gh_repo)" --head "$branch" --base "$base" --state open --json number |
+        jq -r '.[0].number // empty')"
+    if [ -z "$number" ]; then
+        copy="$(mktemp "${TMPDIR:-/tmp}/loop-pr.XXXXXX")"
+        trap 'rm -f -- "$copy"' EXIT
+        { cat -- "$body_file"; printf '\n\n%s #%s\n' "$relation" "$issue"; } >"$copy"
+        url="$(gh pr create --repo "$(gh_repo)" --head "$branch" --base "$base" --title "$title" --body-file "$copy")" ||
+            die "could not confirm the PR; run loop open-pr again"
+        number="${url##*/}"
+    fi
+    "$HERE/sync.sh" bind-pr --pr "$number" --base "$base" --mode "$mode"
+    printf '#%s\n' "$number"
+)
 
 # verify — run every Run check of the approved plan on the clean HEAD. The
 # command writes the evidence; an agent cannot record a pass by hand.
@@ -338,6 +402,49 @@ cmd_verify() (
     log "verified $head; evidence: $file"
 )
 
+# add-break — save the uncommitted change as a deliberate break, then restore
+# the code. The saved patch is reversed, so nothing else is discarded.
+cmd_add_break() (
+    require_config
+    local criterion="${1:-}" check="" failure="" ids dir name number=1
+    [[ "$criterion" =~ ^BC-[1-9][0-9]*$ ]] || die "usage: loop add-break BC-N --failure REGEX [--check ID]"
+    shift
+    while [ $# -gt 0 ]; do
+        [ $# -ge 2 ] || die "missing value for $1"
+        case "$1" in
+        --failure) failure="$2" ;;
+        --check) check="$2" ;;
+        *) die "usage: loop add-break BC-N --failure REGEX [--check ID]" ;;
+        esac
+        shift 2
+    done
+    [ -n "$failure" ] || die "give --failure with the name of the test or assertion that must fail"
+    approved_spec_hash >/dev/null
+    ids="$(python3 "$HERE/lib/spec-structure.py" --checks <"$(state_read '.approval.specFile')" |
+        jq -r --arg criterion "$criterion" '.checks[] | select(.covers | index($criterion)) | .id')"
+    [ -n "$ids" ] || die "no approved check covers $criterion"
+    [ -n "$check" ] || check="$ids"
+    grep -qxF -- "$check" <<<"$ids" && [ "$(wc -l <<<"$check")" -eq 1 ] ||
+        die "choose the check for $criterion with --check: ${ids//$'\n'/, }"
+    cd "$worktree_root"
+    git diff --cached --quiet && [ -z "$(git ls-files --others --exclude-standard)" ] ||
+        die "a break is an unstaged change to tracked files; commit or remove everything else first"
+    ! git diff --quiet || die "change the implementation so that it breaks $criterion, then run this command"
+    dir="$LOOP_DIR/breaks"
+    name="${criterion,,}"
+    mkdir -p "$dir"
+    while [ -e "$dir/$name.json" ] || [ -e "$dir/$name.patch" ]; do
+        number=$((number + 1))
+        name="${criterion,,}-$number"
+    done
+    git diff --binary --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ >"$dir/$name.patch"
+    jq -n --arg covers "$criterion" --arg check "$check" --arg patch "$name.patch" --arg failure "$failure" \
+        '{covers:$covers, check:$check, patch:$patch, failure:$failure}' >"$dir/$name.json"
+    git apply -R "$dir/$name.patch" && git diff --quiet ||
+        die "could not restore the code; the break is saved in $dir/$name.patch"
+    log "saved the break $name for $criterion and $check, and restored the code"
+)
+
 # prove-fail — apply each deliberate break in a disposable worktree and show
 # that the check covering its criterion fails. The work branch is never changed.
 cmd_prove_fail() (
@@ -371,26 +478,34 @@ cmd_prove_fail() (
     log "proved every deliberate break for $head; evidence: $file"
 )
 
-# review — write the full review request for a fresh subagent and print its path.
+# review — run the checks that are missing for HEAD, write the full review
+# request for a fresh subagent, and print its path.
 cmd_review() (
     require_config
-    [ "$#" -eq 2 ] && [ "$1" = --base ] && [[ "$2" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]] ||
-        die "usage: loop review --base <full merge-base SHA>"
-    local base="$2" branch head run record breaks_file breaks_sha spec_hash snapshot_dir out
+    [ "$#" -eq 0 ] || { [ "$#" -eq 2 ] && [ "$1" = --base ] && [[ "$2" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]]; } ||
+        die "usage: loop review [--base <full merge-base SHA>]"
+    local base="${2:-}" target branch head run record breaks_file breaks_sha spec_hash snapshot_dir out
     branch="$(git branch --show-current)"
     [ -n "$branch" ] || die "check out the local work branch"
     run="$(run_identity "$branch")"
     require_retry_budget "$branch"
     head="$(git rev-parse HEAD)"
+    verify_git_history || die "cannot review a change with altered Git history"
+    if [ -z "$base" ]; then
+        target="$(base_branch "$branch")"
+        git fetch -q origin "refs/heads/$target" || die "could not fetch $target from origin; give the merge base with --base <sha>"
+        base="$(git merge-base FETCH_HEAD "$head")" || die "HEAD has no merge base with $target"
+    fi
+    git merge-base --is-ancestor "$base" "$head" 2>/dev/null ||
+        die "the review base must be an available ancestor of the reviewed commit"
+    evidence_at verify "$branch" "$head" "$run" || cmd_verify
+    evidence_at breaks "$branch" "$head" "$run" || cmd_prove_fail
     record="$(state_read '.evidence_breaks' '' "$branch")"
     breaks_file="$(jq -er --arg head "$head" --arg run "$run" 'select(.head == $head and .run == $run) | .file' <<<"$record")" ||
         die "run loop verify and loop prove-fail for commit $head before the code review"
     breaks_sha="$(jq -er '.sha' <<<"$record")"
     [ -f "$breaks_file" ] && [ "$(git hash-object --no-filters -- "$breaks_file")" = "$breaks_sha" ] ||
         die "the prove-fail evidence changed; run loop prove-fail again"
-    verify_git_history || die "cannot review a change with altered Git history"
-    git merge-base --is-ancestor "$base" "$head" 2>/dev/null ||
-        die "the review base must be an available ancestor of the reviewed commit"
     snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/loop-review.XXXXXX")"
     trap 'rm -rf -- "$snapshot_dir"' EXIT
     spec_hash="$(approved_spec_snapshot "$snapshot_dir/spec" "$branch")"
@@ -453,7 +568,7 @@ cmd_allow_retry() (
 
 sub="${1:-}"; shift || true
 case "$sub" in
-    start | design-round | approve-product | approve | publish | name-branch | verify | prove-fail | review | record-review | allow-retry)
+    start | design-review | record-design-review | approve-product | approve | publish | name-branch | open-pr | verify | add-break | prove-fail | review | record-review | allow-retry)
         if [ -z "${LOOP_WRITE_LOCK:-}" ]; then
             exec python3 "$HERE/lib/with-lock.py" "$HERE/loop" "$sub" "$@"
         fi ;;
@@ -461,7 +576,8 @@ esac
 case "$sub" in
     setup)     cmd_setup "$@";;
     start)     cmd_start "$@";;
-    design-round) cmd_design_round "$@";;
+    design-review) cmd_design_review "$@";;
+    record-design-review) cmd_record_design_review "$@";;
     draft)     cmd_draft "$@";;
     approve-product) cmd_approve_product "$@";;
     approve)   cmd_approve "$@";;
@@ -474,9 +590,10 @@ case "$sub" in
     record-review) cmd_record_review "$@";;
     allow-retry) cmd_allow_retry "$@";;
     verify)    cmd_verify "$@";;
+    add-break) cmd_add_break "$@";;
     prove-fail) cmd_prove_fail "$@";;
     name-branch) cmd_name_branch "$@";;
-    check-names) cmd_check_names "$@";;
+    open-pr)   cmd_open_pr "$@";;
     state-path) state_file || die "no active loop run; run loop start";;
     ship-gate) exec "$HERE/ship-gate.sh" "$@";;
     analyze)   exec "$HERE/analyze.sh" "$@";;

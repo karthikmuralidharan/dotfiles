@@ -72,5 +72,5 @@ Use these headings in the shared draft.
 - Make sure the requirements reflect what the user agreed to.
 - Make sure each criterion gives a test a clear expected result.
 - The user reviews this page on the GitHub issue before the technical spec starts.
-  Follow [draft in the GitHub issue](operations.md#draft-in-the-github-issue).
-- Use the loop's [simple-English guidance](../SKILL.md#write-in-simple-english).
+  Follow [the draft steps](draft.md).
+- Use the loop's [simple-English guidance](../SKILL.md#rules).

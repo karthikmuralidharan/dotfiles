@@ -9,9 +9,72 @@ source "$HERE/lib/readiness.sh"
 require_config
 
 branch="${1:-$(git branch --show-current)}"
+
+# Name one next step and the one reference that explains it.
+step() {
+    echo "next: $1"
+    echo "read: ${HERE%/scripts}/references/$2"
+}
+
+next_step() {
+    local head spec parts product_ok=false has_plan=false review
+    head="$(git rev-parse "refs/heads/$branch")"
+    if [ -n "$spent" ]; then
+        step "stop changing code; report the failures to the user and wait for a decision" verify.md
+    elif [ -n "$live_pr" ] && [ "$(jq -r '.state' <<<"$live_pr")" = MERGED ]; then
+        if [ "$(jq -r '.mode' <<<"$binding")" = partial ]; then
+            step "the PR is merged and the issue is still open; if the plan is complete, ask the user to close the issue, then run loop sync jira" pr.md
+        else
+            step "the PR is merged; run loop sync jira if the task has a ticket, then report the result" jira.md
+        fi
+    elif [ -z "$scope" ]; then
+        spec="$(spec_path "$branch")"
+        if [ -z "$issue" ] || [ ! -s "$spec" ]; then
+            step "write the product page in $spec, then run loop draft push --title <title>" product-spec.md
+            return
+        fi
+        parts="$(mktemp -d "${TMPDIR:-/tmp}/loop-where.XXXXXX")"
+        split_spec "$spec" "$parts"
+        ! product_is_approved "$parts/product.md" || product_ok=true
+        [ ! -s "$parts/plan.md" ] || has_plan=true
+        rm -rf -- "$parts"
+        review="$(state_read '.designReview' '{}' "$branch")"
+        if [ "$product_ok" = false ]; then
+            step "run loop draft push, and ask the user to review the product page on the issue; after the approval, run loop approve-product" draft.md
+        elif [ "$has_plan" = false ]; then
+            step "write the technical spec and the plan in $spec" technical-spec.md
+        elif [ "$(jq -r '.hash // empty' <<<"$review")" != "$(git hash-object --no-filters -- "$spec")" ]; then
+            step "finish the spec, then run loop design-review" design-review.md
+        elif jq -e '.file' <<<"$review" >/dev/null; then
+            step "run loop draft push, and ask the user to approve the plan, sub-issues, and epic; after the approval, run loop approve" approve.md
+        elif [ -f "$(jq -r '.out' <<<"$review")/review.json" ]; then
+            step "fix all findings of the design review together, then run loop design-review again" design-review.md
+        else
+            step "give the design review request to a fresh subagent, then run loop record-design-review <agent id>" design-review.md
+        fi
+    elif [ "$published" = false ]; then
+        step "run loop publish" approve.md
+    elif [ "$issue_drift" -ne 0 ]; then
+        step "resolve the DRIFT or UNAVAILABLE lines above before other work" draft.md
+    elif ! evidence_at verify "$branch" "$head" "$run"; then
+        step "implement the plan and commit, then run loop verify" verify.md
+    elif ! evidence_at breaks "$branch" "$head" "$run"; then
+        step "save a break for each criterion with loop add-break, then run loop prove-fail" breaks.md
+    elif ! evidence_at review "$branch" "$head" "$run"; then
+        step "run loop review, and give the request to a fresh subagent; then run loop record-review <agent id>" code-review.md
+    elif [ -z "$binding" ] || [ "$(jq -r '.run' <<<"$binding")" != "$run" ]; then
+        step "run loop open-pr" pr.md
+    elif [ "$ready" = true ]; then
+        step "report that the PR is ready; merge only if the user asked for it" pr.md
+    else
+        step "push the branch, then run loop ship-gate" pr.md
+    fi
+}
+
 echo "===== loop where (branch: $branch) ====="
 if ! state_file "$branch" >/dev/null; then
-    echo "No active loop run. Use loop start to begin."
+    echo "No active loop run."
+    step "run loop start" setup.md
     exit 0
 fi
 echo "run: $(branch_run "$branch")"
@@ -21,6 +84,8 @@ drift=0
 hash=""
 scope=""
 current_run=""
+published=false
+ready=false
 product_at="$(state_read '.product.at' '' "$branch")"
 echo "product page: ${product_at:+reviewed at }${product_at:-not reviewed}"
 if [ "$(state_read '.approval.approved' false "$branch")" != true ]; then
@@ -32,6 +97,7 @@ elif scope="$(approved_scope "$branch" 2>/dev/null)"; then
     echo "approved spec: $(state_read '.approval.specFile' '' "$branch") ($hash)"
     if [ "$(state_read '.published' '' "$branch")" = "$(approval_id "$scope" "$hash")" ]; then
         current_run="$(run_fingerprint "$branch" "$scope" "$hash" "$(jq -r '.issue' <<<"$scope")" "$(work_key "$branch")")"
+        published=true
     else
         echo "publish: PENDING -- run loop publish"
     fi
@@ -68,6 +134,8 @@ fi
 
 binding="$(state_read '.prBinding' '' "$branch")"
 live_pr=""
+run="$current_run"
+issue_drift="$drift"
 [ "$drift" -eq 0 ] || current_run=""
 if [ -z "$binding" ]; then
     echo "pr: not bound"
@@ -103,10 +171,13 @@ else
         echo "ship-gate: PR merged"
     elif pr_ready_now "$branch" "$(work_key "$branch")" "$binding" "$policy" "$live_pr"; then
         echo "ship-gate: ready at $last_pass (live GitHub policy and recorded evidence checked)"
+        ready=true
     else
         echo "ship-gate: DRIFT -- live checks or commit evidence differ from the recorded pass"
         drift=1
     fi
 fi
 
+# The product review and the local spec belong to the checked out branch.
+[ "$branch" != "$(git branch --show-current)" ] || next_step
 exit "$drift"

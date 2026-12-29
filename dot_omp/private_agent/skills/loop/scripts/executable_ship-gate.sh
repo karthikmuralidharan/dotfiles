@@ -24,8 +24,11 @@ while [ "$#" -gt 0 ]; do
 done
 if [ "$no_ci" = true ]; then
     [ "$required_checks" = '[]' ] || die "use --no-ci or --required-check"
-else
-    [ "$required_checks" != '[]' ] || die "specify the required CI check names, or use --no-ci for a project without CI"
+elif [ "$required_checks" = '[]' ]; then
+    # An empty list in the configuration means that the project has no CI.
+    required_checks="$(jq -ce '.ci.requiredChecks | select(type == "array" and all(.[]; type == "string"))' "$_cfg")" ||
+        die "set ci.requiredChecks in $_cfg to the exact names of the required CI jobs, or to [] for a project without CI. To see the names, run gh pr checks <number> --json name"
+    [ "$required_checks" != '[]' ] || no_ci=true
 fi
 
 repo="$(gh_repo)"

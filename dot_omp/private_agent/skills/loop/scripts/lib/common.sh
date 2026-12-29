@@ -148,6 +148,26 @@ state_read() {
     printf '%s' "${v:-$def}"
 }
 
+# The local spec: the file of the last push, or .loop/spec.md.
+spec_path() {
+    state_read '.draft.file' "$LOOP_DIR/spec.md" "${1:-}"
+}
+
+# The branch that the PR targets: the bound PR, or the configuration. The
+# default branch of the repository is not a safe guess, so it is never used.
+base_branch() {
+    local base
+    base="$(state_read '.prBinding.base' "$(cfg '.gh.base')" "$1")"
+    [ -n "$base" ] || die "set gh.base in $_cfg to the branch that PRs target"
+    printf '%s\n' "$base"
+}
+
+# evidence_at KIND BRANCH HEAD RUN — evidence exists for this commit and approval.
+evidence_at() {
+    jq -e --arg head "$3" --arg run "$4" '.head == $head and .run == $run' \
+        <<<"$(state_read ".evidence_$1" '{}' "$2")" >/dev/null
+}
+
 # Merge one field under a kernel lock. Rename the complete file into place so
 # readers see either the old state or the new state.
 state_set() {

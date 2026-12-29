@@ -72,32 +72,6 @@ returned to callers, and the number of external effects.
 
 Keep the harness repeatable. Start the dependencies that the test needs,
 wait for readiness, isolate test data, and clean up after each scenario.
-If the checks need a running app, let the loop
-[start and stop it](operations.md#start-the-app-for-the-checks).
+If the checks need a running app, let the loop [start and stop it](verify.md#start-the-app-for-the-checks).
 If the harness uses test images or versions, pin them. Do not send test
 traffic or test telemetry to production services.
-
-## Diagnose repeated failures
-
-If two fixes rely on the same assumption and both fail the same check, state
-the assumption. Find an observation that would disprove it. Test it directly
-and record the result before you choose the next fix. The loop
-[stops the run](operations.md#stop-after-repeated-failures) if the same check
-keeps failing.
-
-## Completion evidence
-
-Declare the required integration tests as **Run** commands in the approved
-plan. `loop verify` runs them on the clean commit and records the results.
-`loop prove-fail` shows that each criterion's check fails when its behavior is
-broken. If the project has CI, configure it to run the required integration
-tests. Verify the integration result for the PR head before calling the ship
-gate clear. If the project genuinely has no CI, recorded local results are
-sufficient. Do not treat a missing or skipped required test as a pass. Pass
-each required integration job to `loop ship-gate --required-check <name>`.
-
-Report the baseline and post-change commands, revision, and outcomes. Record
-verify, prove-fail, and independent review evidence for the final commit. Run
-them again after each new commit. Name any unverified provider
-behavior. A test with a wire-level double verifies the local integration path.
-[Evidence format](operations.md#record-evidence)
