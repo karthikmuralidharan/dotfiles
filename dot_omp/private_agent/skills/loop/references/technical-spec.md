@@ -206,7 +206,7 @@ each one ends in a state you can verify. Under each item, give a command or
 observation under **Verify** and an expected result under **Expected**.
 Verify the result before you proceed to the next item.
 
-The plan also declares the checks that `loop verify` runs. Gate 1 pins them
+The plan also declares the checks that `loop verify` runs. The approval pins them
 with the spec, so a check cannot change without a new approval.
 
 - **Run** gives one shell command in backticks. The command runs from the
@@ -233,7 +233,7 @@ approval.
   - **Expected** Both attempts return the same report ID. One report exists.
 ```
 
-## Self-check before GATE 1
+## Self-check before approval
 
 - Name the boundary and justify each existing caller that must change.
 - Explain how another variant can use the boundary and which order it needs.

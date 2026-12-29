@@ -5,7 +5,7 @@ description: "Run the engineering loop from spec to pull request, sync GitHub an
 
 # Engineering loop
 
-Keep the approved spec in the GitHub issue. Use Jira to mirror the issue hierarchy and PR status.
+The GitHub issue is the source of truth. Create it early, and update it while the plan grows. After the user approves the plan, a script mirrors the issue to Jira. Never edit Jira by hand to match GitHub.
 
 Run `~/.omp/agent/skills/loop/scripts/loop` from the project worktree. The instructions use `loop` as shorthand for that executable. Read references from `~/.omp/agent/skills/loop/references/` as filesystem paths. Jira access uses the existing OMP Aperture MCP server. No Jira API token or email is needed. The Pi skill remains separate.
 
@@ -34,23 +34,23 @@ commands, and quoted output.
 
 - Run `loop start` on a local work branch. Use an isolated Git worktree when needed.
 - Run the OMP loop executable from the project worktree. Read [operations](~/.omp/agent/skills/loop/references/operations.md) for setup, resume, and ticket commands.
-- If the request names an existing GitHub issue, use `loop sync review-issue --gh <number>` to read its title, body, and body hash. Read its current sub-issues before drafting. Read the Jira epic directly if the user supplies its key.
+- If the request names an existing GitHub issue, run `loop draft pull --gh <number> --body-file .loop/spec.md`. Read its sub-issues with `loop sync list-subissues` before drafting. Keep its relevant content in the plan.
 - On resume, run `loop where` and read the saved spec and live issue before taking action. Resolve any differences between local state and the remote records.
 
 ## 1. Agree on the spec and plan
 
-1. Work with the user to write the [product one-pager](~/.omp/agent/skills/loop/references/product-spec.md) and its behaviour criteria.
+1. Work with the user to write the [product one-pager](~/.omp/agent/skills/loop/references/product-spec.md) and its behaviour criteria. As soon as a first version exists, run `loop draft push --title <title> --body-file .loop/spec.md`. This creates the GitHub issue as a draft. Push again after each round of changes, so the user can review on GitHub. [Drafts](~/.omp/agent/skills/loop/references/operations.md#draft-in-the-github-issue)
 2. Follow the [technical spec](~/.omp/agent/skills/loop/references/technical-spec.md) and its design principles. Show model and interface changes in fenced before-and-after code blocks. Cite affected callers and include sequence diagrams for the main flow and relevant error flows.
 3. Save the spec and checklist with these Markdown headings. Use `## Product spec`, `## Behaviour criteria`, `## Technical spec`, and `## Plan`. Give each behaviour criterion an ID such as `BC-1:`. Give each plan item a [verification step and expected result](~/.omp/agent/skills/loop/references/technical-spec.md#implementation-plan). Declare the checks as **Run** commands, and name the criteria they verify under **Covers**. Every criterion needs a Run command. Run `loop analyze --body-file <spec.md> --require-plan-evidence`.
 4. Before asking for approval, have a fresh, read-only subagent review the product spec, behaviour criteria, and technical spec against the live codebase. Follow [design review](~/.omp/agent/skills/loop/references/design-review.md). Resolve or explicitly withdraw each finding. If the spec changes, get a fresh review of the revised spec. Do not continue with unresolved blockers. Run `loop design-round --spec-file <spec.md>` before each review. It allows three spec versions. If it says "stop revising the spec", stop and ask the user to decide the open findings.
-5. Save the passing review record and show the user the spec, plan, and review findings in the current session. After approval, run `loop gate-pass 1 --spec-file <spec.md> --review-file <review.json> --note <summary>`. Use the approved file in the next stage. Carry the approved product spec and behaviour criteria verbatim into the GitHub issue.
+5. Read the review comments with `loop draft comments`. Address each one, and push the result. If the spec changed, it needs a new design review.
 
-## 2. Approve the ticket and link it
+## 2. Approve and publish
 
-1. Verify a supplied Jira epic with `loop find-epic --key <key>`. Otherwise, search with `loop find-epic <keywords>` and let the user select the epic. Use the named GitHub issue as the proposed parent.
-2. Show the [ticket scope file](~/.omp/agent/skills/loop/references/operations.md#link-the-tickets). Include the approved body, the reviewed body hash for an existing issue, and each existing sub-issue number. After approval, run `loop gate-pass 2 --scope-file <scope.json>`.
-3. Follow the [ticket sequence](~/.omp/agent/skills/loop/references/operations.md#link-the-tickets). Record the issue IDs and cross-links as each action succeeds. After an interrupted write, read the remote record before you retry.
-4. Once the Jira story is recorded, run `loop name-branch <slug>` before you push. This gives the branch the story key prefix and carries the loop state forward.
+1. If the repository uses Jira, find the epic. Verify a supplied key with `loop find-epic --key <key>`. Otherwise, search with `loop find-epic <keywords>` and let the user select one. If Jira is optional for the repository, ask the user whether this task needs it.
+2. Write the [scope file](~/.omp/agent/skills/loop/references/operations.md#approve-the-plan) with the sub-issues and the Jira choice. Give the user the issue link, the scope, and the review findings. Ask for one approval of all of them.
+3. After the user approves in the session, run `loop approve --review-file <review.json> --scope-file <scope.json> --note <summary>`.
+4. Run `loop publish`. It creates the sub-issues and the Jira tickets, links them, and names the branch. If it stops, fix the cause and run it again. Run `loop analyze` to compare the plan with the sub-issues.
 
 ## 3. Implement and verify
 
@@ -64,9 +64,9 @@ commands, and quoted output.
 
 ## 4. Open the PR and stay with it
 
-1. Start the PR title with the recorded Jira story key. Run `loop check-names '<PR title>'` before you push or publish the title. Use `Closes #<number>` when the PR delivers the whole issue. For a partial PR, put `Refs #<number>` on its own line.
-2. Run `loop bind-pr --pr <number> --base <branch>`. Use `--mode partial` for a partial PR and `--head-repo <owner/repo>` for an intended fork. Then run `loop sync auto-status --pr <number>`.
+1. If the task has a Jira story, start the PR title with its key. Run `loop check-names '<PR title>'` before you push or publish the title. Use `Closes #<number>` when the PR delivers the whole issue. For a partial PR, put `Refs #<number>` on its own line.
+2. Run `loop bind-pr --pr <number> --base <branch>`. Use `--mode partial` for a partial PR and `--head-repo <owner/repo>` for an intended fork. This also updates Jira.
    Review the PR’s comments and threads. If the repository expects a bot review, wait for its result on the current PR head.
 3. After each push, run the [ship gate](~/.omp/agent/skills/loop/references/operations.md#check-the-pr). Inspect failures, fix them, and check again. If fixes fail the same check, use the [failure diagnosis guide](~/.omp/agent/skills/loop/references/integration-testing.md#diagnose-repeated-failures). Report any external dependency or review decision that blocks further progress. If the gate reports that verification infrastructure changed, stop and tell the user. A human must review and merge that PR.
 4. Verify that the independent review covers the final head. If later fixes changed the diff, get a new review of the full final diff. The ship gate publishes the evidence as a PR comment. Run `loop where` before reporting readiness.
-5. Record the approved behavior criteria that the evidence supports. After the PR merges, run `loop sync auto-status --pr <number>` again and verify the Jira status.
+5. Record the approved behavior criteria that the evidence supports. After the PR merges, run `loop sync jira` to complete the Jira tickets.

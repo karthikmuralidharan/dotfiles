@@ -375,8 +375,11 @@ def adf_text(node):
 
 
 def issue_create_args(site, body):
-    if not isinstance(body, dict) or set(body) != {"fields"} or not isinstance(body["fields"], dict):
+    if not isinstance(body, dict) or set(body) - {"extraFields"} != {"fields"} or not isinstance(body["fields"], dict):
         fail("invalid Jira issue creation body")
+    extra = body.get("extraFields", [])
+    if not isinstance(extra, list) or any(not isinstance(item, dict) or "value" not in item for item in extra):
+        fail("invalid extra Jira fields")
     fields = body["fields"]
     if set(fields) - {"project", "issuetype", "summary", "parent", "description", "labels"}:
         fail("unsupported Jira issue creation field")
@@ -406,6 +409,8 @@ def issue_create_args(site, body):
         if not isinstance(labels, list) or any(not nonempty(label) for label in labels):
             fail("invalid Jira issue labels")
         result["labels"] = labels
+    if extra:
+        result["fields"] = extra
     return result
 
 
@@ -436,9 +441,9 @@ def get_transitions(mcp, params):
 
 def request(mcp, site, method, path, args):
     path, query, body = args_and_path(path, args)
-    if method not in ("GET", "POST"):
+    if method not in ("GET", "POST", "PUT"):
         fail("unsupported Jira method")
-    if method == "GET" and body is not None or method == "POST" and body is None:
+    if (method == "GET") != (body is None):
         fail("invalid Jira request body")
     base = {"cloudId": site}
     if method == "GET" and path == "/myself":
@@ -520,6 +525,15 @@ def request(mcp, site, method, path, args):
             fail("Jira returned a different issue")
         return issue
     check_query(query, ())
+    if method == "PUT" and operation is None:
+        if not isinstance(body, dict) or set(body) != {"fields"} or not isinstance(body["fields"], dict) or set(body["fields"]) != {"summary"} or not nonempty(body["fields"]["summary"]):
+            fail("only the Jira summary can be edited")
+        summary = body["fields"]["summary"]
+        mcp.call("editJiraIssue", {**params, "fields": [{"id": "summary", "value": summary}]})
+        issue = valid_issue(mcp.call("getJiraIssue", {**params, "fields": ["summary"], "view": "full"}), ["summary"])
+        if issue["key"] != key or issue["fields"]["summary"] != summary:
+            fail("Jira summary edit could not be confirmed")
+        return {"key": key}
     if method == "GET" and operation == "remotelink":
         return normalize_links(mcp.call("listJiraIssueRemoteIssueLinks", params))
     if method == "POST" and operation == "remotelink":

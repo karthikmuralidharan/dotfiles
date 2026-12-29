@@ -73,12 +73,6 @@ jira_verify() {
     log "JIRA auth OK as: $who"
 }
 
-# adf_doc TEXT — wrap plain text in a minimal Atlassian Document Format doc
-# (Jira Cloud v3 create/description fields require ADF, not raw strings).
-adf_doc() {
-    jq -Rs '{type:"doc",version:1,content:[{type:"paragraph",content:[{type:"text",text:.}]}]}' <<<"$1"
-}
-
 # jql_escape TEXT — escape a string for safe interpolation into a JQL
 # double-quoted literal (backslash first, then double-quote — standard
 # escaping order). Use this for any free-text human input going into a jql=
@@ -189,14 +183,6 @@ with state_path.with_suffix(".lock").open("a") as lock:
 PYTHON
 }
 
-# require_gate N — read the approval recorded for this branch.
-require_gate() {
-    local n="$1"
-    local approved
-    approved="$(state_read ".gate${n}.approved" false "${2:-}")"
-    [ "$approved" = "true" ] || die "gate $n is not recorded as passed. Get human approval, then run: loop gate-pass $n."
-}
-
 # ---------------------------------------------------------------------------
 # Retry budget. Each key maps to the commits on which it failed. Another
 # failure on the same commit does not count again.
@@ -222,20 +208,17 @@ require_retry_budget() {
     [ -z "$spent" ] || die "stop changing code: ${spent//$'\n'/, }. Report the failure, what you tried, and the next hypothesis to the user. If the user agrees to more attempts, run loop allow-retry --note <reason>"
 }
 
+# The approval covers the spec, its design review, the sub-issues, and the epic.
 approved_spec_hash() {
-    local branch="${1:-}" file hash review_file review_hash
-    require_gate 1 "$branch"
-    file="$(state_read '.gate1.specFile' '' "$branch")"
-    hash="$(state_read '.gate1.specHash' '' "$branch")"
-    [ -n "$hash" ] && [ -f "$file" ] && [ "$(git hash-object --no-filters -- "$file")" = "$hash" ] ||
-        die "the approved spec is missing or changed; record approval for the current spec"
-    review_file="$(state_read '.gate1.reviewFile' '' "$branch")"
-    review_hash="$(state_read '.gate1.reviewHash' '' "$branch")"
-    if [ -n "$review_file" ] || [ -n "$review_hash" ]; then
-        [ -n "$review_hash" ] && [ -f "$review_file" ] &&
-            [ "$(git hash-object --no-filters -- "$review_file")" = "$review_hash" ] ||
-            die "the approved design review is missing or changed; record approval again"
-    fi
+    local branch="${1:-}" kind file hash
+    [ "$(state_read '.approval.approved' false "$branch")" = true ] ||
+        die "the plan is not approved. Get human approval, then run: loop approve"
+    for kind in review spec; do
+        file="$(state_read ".approval.${kind}File" '' "$branch")"
+        hash="$(state_read ".approval.${kind}Hash" '' "$branch")"
+        [ -n "$hash" ] && [ -f "$file" ] && [ "$(git hash-object --no-filters -- "$file")" = "$hash" ] ||
+            die "the approved $kind is missing or changed; run loop approve for the current plan"
+    done
     printf '%s\n' "$hash"
 }
 
@@ -244,7 +227,7 @@ approved_spec_hash() {
 approved_spec_snapshot() {
     local target="$1" branch="${2:-}" hash
     hash="$(approved_spec_hash "$branch")" || return 1
-    cp -- "$(state_read '.gate1.specFile' '' "$branch")" "$target"
+    cp -- "$(state_read '.approval.specFile' '' "$branch")" "$target"
     [ "$(git hash-object --no-filters -- "$target")" = "$hash" ] || die "the approved spec changed while it was being read"
     printf '%s\n' "$hash"
 }
@@ -259,135 +242,103 @@ verification_guard() (
     python3 "$LOOP_VERIFY" guard --base "$base" --head "$head" --spec "$snapshot" --config "$_cfg"
 )
 
-approved_ticket_scope() {
-    local branch="${1:-}" hash scope
-    require_gate 2 "$branch"
-    require_jira_site
-    hash="$(approved_spec_hash "$branch")"
-    [ "$hash" = "$(state_read '.gate2.specHash' '' "$branch")" ] || die "ticket approval does not match the approved spec"
-    scope="$(state_read '.gate2.scope' '' "$branch")"
+approved_scope() {
+    local branch="${1:-}"
+    approved_spec_hash "$branch" >/dev/null || return 1
     jq -ce --arg repo "$(gh_repo)" --arg site "$JIRA_SITE" --arg project "$JIRA_PROJECT" '
-        select(type == "object" and .repo == $repo and .site == $site and .project == $project)
-    ' <<<"$scope" || die "record ticket approval for this GitHub repository and Jira project"
+        select(type == "object" and .repo == $repo and
+            (.jira == null or (.jira.site == $site and .jira.project == $project)))
+    ' <<<"$(state_read '.approval.scope' '' "$branch")" ||
+        die "the approval is for a different GitHub repository or Jira project"
 }
 
-parent_creation_id() {
-    { jq -r '.repo, "parent", .site, .project, .epic, .title' <<<"$1"; printf '%s\n' "$2"; } |
-        git hash-object --stdin
-}
-
-github_body_hash() {
-    jq -erj '.body // ""' <<<"$1" | git hash-object --stdin
+approval_id() {
+    printf '%s\n' "$1" "$2" | git hash-object --stdin
 }
 
 github_body_matches() {
-    local data="$1" file="$2" operation="$3" backlink="$4"
-    jq -e --rawfile approved "$file" --arg operation "$operation" --arg backlink "$backlink" '
+    local data="$1" file="$2" marker="$3"
+    jq -e --rawfile approved "$file" --arg marker "$marker" '
         def clean: gsub("\r\n"; "\n") | sub("\n+$"; "");
-        def remove_suffix($suffix): .[0:-( $suffix | length )] | clean;
         (.body // "" | clean) |
-        (if $backlink != "" and endswith("\n\n---\n" + $backlink)
-         then remove_suffix("\n\n---\n" + $backlink) else . end) |
-        (if $operation == "" then . elif endswith("\n" + $operation)
-         then remove_suffix($operation) else empty end) == ($approved | clean)
+        (if $marker == "" then . elif endswith("\n" + $marker)
+         then .[0:-($marker | length)] | clean else empty end) == ($approved | clean)
     ' <<<"$data" >/dev/null
 }
 
+# Check that the live issue still has the approved title and text.
 approved_parent() {
-    local scope="$1" hash="$2" number="${3#\#}" branch="${4:-}" data="${5:-}" marker="" jira backlink=""
-    [[ "$number" =~ ^[1-9][0-9]*$ ]] || die "create or adopt the approved GitHub issue first"
-    if [ "$(jq -r '.issue' <<<"$scope")" = null ]; then
-        marker="<!-- loop-operation:$(parent_creation_id "$scope" "$hash") -->"
-    else
-        [ "$(jq -r '.issue' <<<"$scope")" = "$number" ] || die "the tracked issue differs from the approved issue"
-    fi
+    local scope="$1" branch="${2:-}" data="${3:-}" number operation
+    number="$(jq -er '.issue' <<<"$scope")" || return 1
     if [ -z "$data" ]; then
         data="$(gh issue view "$number" --repo "$(jq -er .repo <<<"$scope")" --json number,title,body)" || return 1
     fi
-    jq -e --argjson scope "$scope" --arg number "$number" '
-        (.number | tostring) == $number and .title == $scope.title
-    ' <<<"$data" >/dev/null || die "GitHub issue #$number does not match the approved scope"
-    jira="$(state_read '.jira' '' "$branch")"
-    [ -z "$jira" ] || backlink="$(jira_link_line "$jira")"
-    github_body_matches "$data" "$(state_read '.gate1.specFile' '' "$branch")" "$marker" "$backlink" ||
-        die "GitHub issue #$number body differs from the approved spec"
+    [ "$(jq -er '.title' <<<"$data")" = "$(jq -er '.title' <<<"$scope")" ] ||
+        die "the title of issue #$number differs from the approved title"
+    operation="$(state_read '.draft.operation' '' "$branch")"
+    github_body_matches "$data" "$(state_read '.approval.specFile' '' "$branch")" \
+        "${operation:+<!-- loop-operation:$operation -->}" ||
+        die "the text of issue #$number differs from the approved plan"
     printf '%s\n' "$number"
 }
 
-# Use the story recorded for this run. A matching project prefix is insufficient.
-require_jira_ticket() {
-    local ticket
-    ticket="$(state_read '.jira' '' "$1")"
-    [[ "$ticket" =~ ^[A-Z][A-Z0-9_]*-[0-9]+$ ]] ||
-        die "no valid Jira ticket is recorded for $1; finish the Jira mirror first"
-    printf '%s\n' "$ticket"
+# The key that starts the branch name: the Jira key, or the issue number.
+work_key() {
+    local key
+    key="$(state_read '.jira' '' "$1")"
+    [ -n "$key" ] || key="$(state_read '.issue' '' "$1")"
+    [ -n "$key" ] || die "no issue is recorded for $1; run loop draft push first"
+    printf '%s\n' "${key#\#}"
 }
 
-jira_branch_matches() {
+branch_matches() {
     case "$1" in
         "$2" | "$2"-* | "$2"/*) return 0 ;;
         *) return 1 ;;
     esac
 }
 
-jira_title_matches() {
+# Only a Jira key belongs in the PR title. GitHub links the issue itself.
+title_matches() {
+    [[ ! "$2" =~ ^[0-9]+$ ]] || return 0
     case "$1" in
         "$2" | "$2 "* | "$2:"*) return 0 ;;
         *) return 1 ;;
     esac
 }
 
-jira_pr_names_match() {
-    local branch="$1" ticket="$2" pr_data="$3" title
-    jira_branch_matches "$branch" "$ticket" || return 1
+pr_names_match() {
+    local branch="$1" key="$2" pr_data="$3" title
+    branch_matches "$branch" "$key" || return 1
     jq -e --arg branch "$branch" '.headRefName == $branch' <<<"$pr_data" >/dev/null || return 1
     title="$(jq -er '.title' <<<"$pr_data")" || return 1
-    jira_title_matches "$title" "$ticket"
+    title_matches "$title" "$key"
 }
 
 github_issue_url() {
     printf 'https://github.com/%s/issues/%s\n' "$1" "$2"
 }
 
-jira_link_line() {
-    printf 'JIRA: %s (https://%s/browse/%s)\n' "$1" "$JIRA_SITE" "$1"
-}
-
-# Match one full source URL in the Jira description. The caller also checks
-# the Jira project, type, and parent before changing anything.
-jira_has_github_url='any(.fields.description | .. | strings | scan("https://[^[:space:]<>]+"); . == $url)'
-
 jira_issue_snapshot() {
     local key="$1"
     [[ "$key" =~ ^[A-Z][A-Z0-9_]*-[0-9]+$ ]] || die "invalid Jira issue key: $key"
-    jira_request GET "/issue/$key?fields=description,parent,project,issuetype,status"
+    jira_request GET "/issue/$key?fields=summary,status"
 }
 
-jira_mirror_matches() {
-    local repo="$1" number="$2" parent="$3" type="$4" data="$5"
-    jq -e --arg url "$(github_issue_url "$repo" "$number")" --arg parent "$parent" \
-        --arg project "$JIRA_PROJECT" --arg type "$type" '
-            .fields.parent.key == $parent and .fields.project.key == $project and
-            .fields.issuetype.name == $type and '"$jira_has_github_url" \
-        <<<"$data" >/dev/null
-}
-
-jira_mirror() {
-    local repo="$1" key="$2" number="$3" parent="$4" type="$5" data
-    data="$(jira_issue_snapshot "$key")" || return 1
-    jira_mirror_matches "$repo" "$number" "$parent" "$type" "$data" ||
-        die "$key does not mirror GitHub issue #$number under $parent as a $type"
-    printf '%s\n' "$data"
+# Update Jira after a GitHub change. Jira never blocks the run.
+follow_github() {
+    [ -z "$(state_read '.jira' '' "$1")" ] || "$HERE/sync.sh" jira >/dev/null ||
+        warn "Jira is behind GitHub; run loop sync jira later"
 }
 
 run_identity() {
-    local branch="$1" scope hash issue ticket
-    scope="$(approved_ticket_scope "$branch")" || return 1
-    hash="$(state_read '.gate2.specHash' '' "$branch")"
-    issue="$(approved_parent "$scope" "$hash" "$(state_read '.issue' '' "$branch")" "$branch")" || return 1
-    ticket="$(require_jira_ticket "$branch")" || return 1
-    jira_mirror "$(jq -er .repo <<<"$scope")" "$ticket" "$issue" "$(jq -er .epic <<<"$scope")" Story >/dev/null || return 1
-    run_fingerprint "$branch" "$scope" "$hash" "$issue" "$ticket"
+    local branch="$1" scope hash issue
+    scope="$(approved_scope "$branch")" || return 1
+    hash="$(approved_spec_hash "$branch")" || return 1
+    issue="$(approved_parent "$scope" "$branch")" || return 1
+    [ "$(state_read '.published' '' "$branch")" = "$(approval_id "$scope" "$hash")" ] ||
+        die "the approved plan is not published; run loop publish"
+    run_fingerprint "$branch" "$scope" "$hash" "$issue" "$(work_key "$branch")"
 }
 
 run_fingerprint() {
@@ -413,7 +364,7 @@ pr_snapshot() {
 
 pr_binding_matches() {
     local binding="$1" branch="$2" ticket="$3" data="$4"
-    jira_pr_names_match "$branch" "$ticket" "$data" || return 1
+    pr_names_match "$branch" "$ticket" "$data" || return 1
     jq -e --argjson binding "$binding" '
         (.number | tostring) == $binding.number and .baseRefName == $binding.base and
         (.headRepository.nameWithOwner //
@@ -510,11 +461,14 @@ evidence_identity() {
 # require CMD... — assert each command exists.
 require() { for c in "$@"; do command -v "$c" >/dev/null 2>&1 || die "missing required tool: $c"; done; }
 
-# require_config — die unless setup has run and a JIRA project is configured.
+# require_config — die unless setup has run. Jira is optional.
 require_config() {
     [ -n "${LOOP_DIR:-}" ] && [ ! -L "$LOOP_DIR" ] && [ -f "$_cfg" ] ||
         die "no worktree-local .loop/config.json found; run loop setup"
-    [ -n "${JIRA_PROJECT:-}" ] || die "jira.project not set in $_cfg — run: loop setup"
+}
+
+require_jira_config() {
+    [ -n "${JIRA_PROJECT:-}" ] || die "this repository has no Jira mapping in $_cfg"
 }
 
 require curl jq gh

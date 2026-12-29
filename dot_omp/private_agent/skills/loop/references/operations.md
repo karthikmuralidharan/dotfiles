@@ -15,13 +15,14 @@ The Pi source remains separate and is not the OMP version.
 ## Set up and resume
 
 If the worktree has no `.loop/config.json`, run `loop setup`.
-The command asks for the GitHub repository and Jira project.
+The command asks for the GitHub repository, the Jira project, and whether every task needs a Jira ticket.
+Answer `n` to the first Jira question for a repository that does not use Jira.
 It discovers the site when exactly one Jira site is accessible through Aperture.
 If several sites are accessible, select one with `loop setup --site HOST`.
 The command checks the selected host against the accessible MCP resources.
 If site discovery is unavailable or ambiguous, setup stops without writing configuration.
 
-Setup stores the repository, project, and site in `.loop/config.json`.
+Setup stores these values in `.loop/config.json`. See the [Jira mapping](#map-github-to-jira).
 These values are non-secret scope metadata. Approvals depend on their exact values.
 Setup adds `.loop/` to `.gitignore`.
 If the new worktree needs the same scope, copy the configuration from the main checkout.
@@ -36,96 +37,137 @@ It reports stale approvals, remote changes, and unavailable providers
 separately. Run `loop state-path` to find the active state file. Keep draft
 spec files under the ignored `.loop/` directory.
 
-When upgrading a run without an ID, start a new run and record fresh approvals.
-To keep existing tickets, approve their exact numbers and reviewed body.
+A run that was approved with the earlier two gates needs a new approval. Run
+`loop draft pull --body-file <new file>`, and continue from the draft. In the
+scope file, give each existing sub-issue with its number.
 
-## Approve the spec
+## Draft in the GitHub issue
+
+Create the issue from the first version of the spec, and push each later one:
+
+```bash
+loop draft push --title "Export reports" --body-file .loop/spec.md
+loop draft push --body-file .loop/spec.md
+loop draft comments
+```
+
+The issue has the `loop:draft` label until you publish the plan. To adopt an
+existing issue, run `loop draft pull --gh <number> --body-file .loop/spec.md`.
+
+If someone edited the issue on GitHub, the push stops and shows the difference.
+Pull the live text into a new file, merge it into the spec, and push again:
+
+```bash
+loop draft pull --body-file .loop/remote.md
+```
+
+GitHub has no conditional update for issue text. An edit in the moment between
+the last check and the push can still be lost.
+
+## Approve the plan
 
 Complete the independent [design review](design-review.md) first. Run
 `loop design-round --spec-file .loop/spec.md` before each review; it allows
 [three rounds](design-review.md#stop-after-three-rounds). Save the
-passing JSON record in `.loop/` and show its findings with the spec and plan.
-After the user approves, run:
-
-```bash
-loop gate-pass 1 --spec-file .loop/spec.md --review-file .loop/design-review.json --note "Approved spec"
-```
-
-Gate 1 checks that the record names a subagent, covers the product spec,
-behaviour criteria, and technical spec, has no unresolved blockers, and names
-the exact spec hash. Gate 1 also checks the verification plan. Each behaviour
-criterion needs an ID, and at least one **Run** command must cover it. See the
-[implementation plan](technical-spec.md#implementation-plan). The gate pins the review file. If either file changes,
-run a fresh review and obtain approval again. The CLI validates the record; it
-does not verify the identity or independence of the reviewer.
-
-Existing approvals without a review record remain usable and are shown as
-legacy in `loop where`. A new gate 1 always needs a review record.
-
-## Link the tickets
-
-Show the user a scope file with these fields. Use a title string for a new
-child. For an existing child, use an object with its exact title and issue
-number.
+passing JSON record in `.loop/`. Write the scope file:
 
 ```json
 {
-  "repo": "owner/repo",
-  "issue": null,
-  "title": "Export reports",
-  "epic": "ENG-17",
+  "jira": {"epic": "ENG-17"},
   "subissues": ["Add the report export", {"title": "Document CSV fields", "issue": 217}]
 }
 ```
 
-For an existing parent, run `loop sync review-issue --gh <number>` before
-review. Set `issue` to its number and copy `baseBodyHash` from the same
-snapshot as the body the user reviews. Keep that hash until approval. If the
-body changes, show the new version before updating the scope. The script
-checks the current body again just before an update. GitHub issue writes have
-a short race between that read and the update.
+Use a title for a new sub-issue. For an existing one, give its exact title and
+number. Leave out `jira` if the repository has no Jira mapping. If Jira is
+optional for the repository, use `"jira": null` for a task without a ticket.
 
-After approval, run `loop gate-pass 2 --scope-file <scope.json>`.
-The command binds the scope to the approved spec, repository, Jira site, and project.
-If the approved spec or scope changes, record the new approval before writing.
+Show the user the issue, the scope, and the review findings. One approval
+covers all of them. After the user approves, run:
 
-1. For a new parent, run `loop sync create-issue --title <title> --body-file <spec.md>`. For an existing parent, preserve its relevant content and Jira link in the approved body. Then run `loop sync update-issue --gh <number> --body-file <spec.md>` to save the issue in the run state.
-2. Run `loop sync mirror-jira --gh <number> --epic <epic>` for the parent. The command adds a GitHub issue comment for the backlink and a remote link in Jira. Run `loop sync link --gh <number> --jira <key>` to restore missing links.
-3. Read the current children with `loop sync list-subissues --parent <number>`. For each approved new child, run `loop sync add-subissue --parent <number> --title <title>`. Then run `loop sync mirror-subtask --gh <child-number> --jira-parent <key>`.
-4. Run `loop analyze --gh <number>` to compare the live issue with the plan and children. Run `loop sync status --to 'In Progress'` when implementation starts.
+```bash
+loop approve --review-file .loop/design-review.json --scope-file .loop/scope.json --note "Approved plan"
+```
 
-Create commands record an operation ID before sending the request. Repeat
-the same command to recover an issue or finish linking it. For a known issue
-that search has not returned, pass `--known <number-or-key>` to the original
-create or mirror command. The command checks that record before adopting it.
-To attach an existing child, approve its number in the scope first.
+The command checks these points:
 
-The command checks Jira remote links before it creates a link.
-It journals each remote-link create before the request.
-If the response is lost or the result is uncertain, reconcile the journal against the remote links.
-If the link appears, repeat the command to adopt it.
-If the link does not appear, the pending journal blocks another create.
-Readback can be stale. Use an independent source to determine whether the link exists.
-If an independent source shows that no link exists, run `loop sync clear-unconfirmed --operation <id>`.
-Then retry the original command.
+- The live issue shows exactly this version of the spec.
+- The design review names a subagent, covers all three sections, has no
+  unresolved blockers, and names the exact spec hash.
+- Each behaviour criterion has an ID and a **Run** command that covers it. See
+  the [implementation plan](technical-spec.md#implementation-plan).
+- The Jira choice fits the repository, and the epic exists.
 
-The operation journal and lock are shared by worktrees in one clone. For the
-same run across separate clones, use one writer. Jira can take time to index
-a new issue. Use a known issue key or confirm that the first request did not
-create a record through a source other than search. Then run
-`loop sync clear-unconfirmed --operation <id>` and retry.
+If the issue, spec, or review changes later, approve the plan again. The CLI
+does not verify the identity or independence of the reviewer.
+
+## Publish the plan
+
+Run `loop publish`. It creates the sub-issues, reconciles Jira, removes the
+draft label, and names the branch. `loop verify` and the later commands do not
+run until the approved plan is published. Repeat the command after an
+interruption or a new approval. It adds only what is missing.
+
+## Map GitHub to Jira
+
+The mapping is one to one: the issue is a Story under the approved epic, and
+each sub-issue is a Sub-task of that Story. Jira gets the title, the status,
+and a link. The plan stays in GitHub.
+
+```json
+{
+  "jira": {
+    "site": "example.atlassian.net",
+    "project": "ENG",
+    "required": true,
+    "types": {"issue": "Story", "subissue": "Sub-task"},
+    "status": {"started": "In Progress", "completed": "Done"},
+    "fields": [{"name": "Team", "value": "Platform"}]
+  }
+}
+```
+
+Only `site` and `project` are necessary. The other values show the defaults,
+except `fields`, which is empty. Use `fields` for the fields that your project
+requires when it creates a ticket. Without a `jira` block, the loop never uses
+Jira. With `"required": false`, each approval states the choice.
+
+`loop sync jira` compares both sides and corrects Jira. It is a plain script,
+and it does not need a loop run:
+
+```bash
+loop sync jira --gh 217 --dry-run     # show the differences
+loop sync jira --gh 217               # correct them
+loop sync jira --gh 217 --epic ENG-17 # also create missing tickets
+```
+
+- An open issue moves a ticket to the started status only when the ticket is
+  new, still waiting, or completed. Other manual statuses, such as In Review, stay.
+- A completed issue moves its ticket to the completed status.
+- An issue that is closed as not planned only gives a warning.
+
+`loop publish`, `loop bind-pr`, and the ship gate run the script. After
+publishing, a Jira failure is a warning and does not stop the run. Run the
+script again after the PR merges.
+
+### Recover from an unconfirmed create
+
+The scripts record each create before they send it. Repeat the same command
+after a lost response. It finds the record and continues. If it cannot find the
+record, it stops with an operation ID, because a second create could make a
+duplicate. Jira search can lag, so wait and repeat the command first. If you
+confirm that no record exists, run `loop sync clear-unconfirmed --operation <id>`
+and repeat the command.
 [Jira search consistency](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-search/)
 
-The Jira project must support the `Story` and `Sub-task` issue types, the
-parent links used by the scope, and the `In Progress` and `Done` transitions.
-If the project requires other fields or uses different names, resolve the
-workflow with its owner before running ticket sync.
+The journal and lock are shared by the worktrees of one clone. Use one clone to
+publish a plan.
 
 ## Name the branch and PR
 
-Use the recorded Jira story key at the start of both names. For story `ENG-42`, use a branch such as `ENG-42-export-reports` and a PR title such as `ENG-42 feat(reports): export CSV`.
+Use the Jira story key at the start of both names. For story `ENG-42`, use a branch such as `ENG-42-export-reports` and a PR title such as `ENG-42 feat(reports): export CSV`. Without Jira, the branch starts with the issue number, such as `217-export-reports`, and the PR title needs no key.
 
-After `loop sync mirror-jira`, run `loop name-branch <slug>` on the local work branch. The command carries approvals and ticket IDs to the new branch name. If the branch already has the right prefix, it keeps that name. If a branch needs a new name and already tracks a remote branch or has a recorded PR, use a new local branch.
+`loop publish` names the branch from the issue title. To choose the words, run `loop publish --slug <slug>`, or run `loop name-branch <slug>` later. The command carries approvals and ticket IDs to the new branch name. If the branch already has the right prefix, it keeps that name. If a branch needs a new name and already tracks a remote branch or has a recorded PR, use a new local branch.
 
 Run `loop check-names '<PR title>'` before you push or publish the title. The ship gate checks the live branch name and PR title before it records a pass.
 
@@ -138,12 +180,10 @@ number and the approved GitHub issue.
 
 Use `Closes #<number>` for a full PR and confirm that GitHub reports the
 closing relationship. Use `--mode partial` for a partial PR. Include a
-visible `Refs #<number>` line for readers. The recorded binding links the
-PR for Jira status sync.
+visible `Refs #<number>` line for readers.
 
-`loop sync auto-status --pr <number>` uses only the bound PR. An open PR
-maps to `In Progress`. A full PR that merges and closes the issue maps to
-`Done`. A partial merge or a PR closed without merge keeps the Jira status.
+Jira follows the issue, not the PR. When a full PR merges, GitHub closes the
+issue, and the next `loop sync jira` completes the ticket.
 
 ## Record evidence
 
@@ -210,7 +250,7 @@ after these limits:
 Then `loop verify`, `loop review`, and the ship gate do not run. Stop
 changing code. Give the user a short report: the failing check, what you tried,
 the assumption behind each fix, and the next hypothesis. If the user agrees to
-more attempts, run `loop allow-retry --note <reason>`. A new gate 1 approval
+more attempts, run `loop allow-retry --note <reason>`. A new approval
 also clears the counts.
 
 ### Prove that each check can fail
@@ -298,7 +338,7 @@ required apps or checks on the test merge commit. Inspect top-level PR
 comments and expected bot reviews separately.
 [GitHub required status checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)
 
-Before reporting readiness, run `loop where`. It checks live CI and review against the recorded ship policy. Merge only within the user’s requested scope. After merge, use `loop sync auto-status --pr <number>` to update Jira.
+Before reporting readiness, run `loop where`. It checks live CI and review against the recorded ship policy. Merge only within the user’s requested scope. After merge, run `loop sync jira` to update Jira.
 
 ## Test the loop locally
 

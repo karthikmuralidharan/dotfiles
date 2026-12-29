@@ -2,7 +2,7 @@
 # analyze.sh — consistency check across the spec, the plan and the live
 # sub-issues. Reports; never edits.
 #
-# This is the mechanical form of the GATE 1 self-check in
+# This is the mechanical form of the self-check in
 # references/technical-spec.md. Spec Kit's `analyze` is the same idea: it
 # reports inconsistencies across spec/plan/tasks without touching files, so
 # the agent cannot "fix" a finding by quietly rewriting intent.
@@ -80,10 +80,6 @@ if [ -z "$body_file" ]; then
         grep -qxF "$t" <<<"$plan_titles" ||
             add error plan-subissues "open sub-issue not in the plan: $t"
     done < <(jq -r '.[] | select(.state=="OPEN") | .title' <<<"$subs")
-
-    # --- 10. JIRA mirror marker ------------------------------------------------
-    grep -qE '^JIRA: [A-Z][A-Z0-9]+-[0-9]+' <<<"$body" ||
-        add warn traceability "no 'JIRA: <KEY>' marker in the issue body"
 fi
 
 # --- report ----------------------------------------------------------------

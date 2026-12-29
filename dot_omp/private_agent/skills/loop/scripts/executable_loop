@@ -5,10 +5,12 @@
 #   setup            interactive first-time config -> .loop/config.json
 #   start [--new]    -> start a distinct run on the current branch
 #   design-round     -> count a design review round before its dispatch
-#   gate-pass  ...    -> record a passed hard gate (1 or 2) into run state
+#   draft push|pull|comments -> keep the GitHub issue current while planning
+#   approve    ...    -> record the user's approval of the plan
+#   publish           -> create sub-issues and Jira tickets; name the branch
 #   find-epic  ...    -> find-epic.sh  (search parent epics to confirm)
-#   sync       ...    -> sync.sh       (GH<->JIRA traceability)
-#   name-branch SLUG  -> rename a local branch using the recorded Jira ticket
+#   sync jira  ...    -> reconcile Jira with GitHub (add --dry-run to preview)
+#   name-branch SLUG  -> rename a local branch with its Jira key or issue number
 #   check-names TITLE -> check the current branch and proposed PR title
 #   bind-pr          -> bind an open PR to the approved run
 #   verify           -> run the approved plan's Run checks; record the result
@@ -42,33 +44,37 @@ cmd_setup() {
     read -r -p "GitHub repo [${gh_repo:-owner/name}]: " ans; gh_repo="${ans:-$gh_repo}"
     [ -n "$gh_repo" ] || die "GitHub repo is required"
 
-    # Discover the MCP site, or verify an explicitly selected site.
-    case "$#" in
-        0) JIRA_SITE="$(python3 "$LOOP_MCP_BRIDGE" discover-site)" || die "could not select a Jira site through MCP" ;;
-        2) [ "$1" = --site ] || die "usage: loop setup [--site HOST]"; JIRA_SITE="$2" ;;
-        *) die "usage: loop setup [--site HOST]" ;;
-    esac
-    export JIRA_SITE
-    require_jira_site
-    local site="$JIRA_SITE"
-    local who; who="$(jira_request GET /myself | jq -r '.displayName // empty')" || true
-    [ -n "$who" ] || die "Jira MCP authentication failed for $site"
-    log "Jira MCP authenticated as: $who"
+    local jira=null use required
+    read -r -p "Mirror issues to Jira? [Y/n]: " use || true
+    if [[ ! "$use" =~ ^[Nn] ]]; then
+        # Discover the MCP site, or verify an explicitly selected site.
+        case "$#" in
+            0) JIRA_SITE="$(python3 "$LOOP_MCP_BRIDGE" discover-site)" || die "could not select a Jira site through MCP" ;;
+            2) [ "$1" = --site ] || die "usage: loop setup [--site HOST]"; JIRA_SITE="$2" ;;
+            *) die "usage: loop setup [--site HOST]" ;;
+        esac
+        export JIRA_SITE
+        require_jira_site
+        local who; who="$(jira_request GET /myself | jq -r '.displayName // empty')" || true
+        [ -n "$who" ] || die "Jira MCP authentication failed for $JIRA_SITE"
+        log "Jira MCP authenticated as: $who"
 
-    # 3. JIRA project key + a confirming search so a typo is caught now.
-    local proj=""
-    while [ -z "$proj" ]; do
-        read -r -p "Jira project key: " proj || die "setup canceled"
-        if [ -n "$proj" ]; then
-            local name; name="$(JIRA_PROJECT="$proj" jira_request GET "/project/$proj" 2>/dev/null | jq -r '.name // empty' || true)"
+        # Read the project now, so a typo is caught.
+        local proj="" name
+        while [ -z "$proj" ]; do
+            read -r -p "Jira project key: " proj || die "setup canceled"
+            [ -n "$proj" ] || continue
+            name="$(JIRA_PROJECT="$proj" jira_request GET "/project/$proj" 2>/dev/null | jq -r '.name // empty' || true)"
             if [ -z "$name" ]; then warn "project '$proj' not found/visible — try again"; proj=""; else log "project $proj = $name"; fi
-        fi
-    done
+        done
+        read -r -p "Does every task need a Jira ticket? [Y/n]: " required || true
+        jira="$(jq -n --arg site "$JIRA_SITE" --arg project "$proj" --argjson required \
+            "$([[ "$required" =~ ^[Nn] ]] && echo false || echo true)" '{site:$site, project:$project, required:$required}')"
+    fi
 
-    # 4. Write config (no secrets, no pinned epic — epics are chosen per run).
-    jq -n --arg repo "$gh_repo" --arg site "$site" --arg proj "$proj" \
-        '{gh:{repo:$repo}, jira:{site:$site, project:$proj}, epicPolicy:"search-per-run"}' \
-        > "$dir/config.json"
+    # Write config (no secrets, no pinned epic — epics are chosen per task).
+    jq -n --arg repo "$gh_repo" --argjson jira "$jira" \
+        '{gh:{repo:$repo}} + (if $jira == null then {} else {jira:$jira} end)' > "$dir/config.json"
     log "wrote $dir/config.json"
 
     # 5. Ensure the whole dot-folder is gitignored (local-only choice).
@@ -78,13 +84,13 @@ cmd_setup() {
         log "added .loop/ to .gitignore"
     fi
 
-    log "setup complete. Try: loop find-epic \"<keywords>\""
+    log "setup complete. Next: loop draft push --title <title> --body-file .loop/spec.md"
 }
 
 cmd_config() {
     require_config
     jq . "$_cfg"
-    echo "resolved: site=$JIRA_SITE project=$JIRA_PROJECT gh=$(cfg '.gh.repo')"
+    echo "resolved: gh=$(cfg '.gh.repo') jira=${JIRA_PROJECT:-none}${JIRA_SITE:+ at $JIRA_SITE}"
 }
 
 cmd_start() {
@@ -117,100 +123,106 @@ cmd_design_round() (
     printf '%s\n' "$hash"
 )
 
-# gate-pass N [--note TEXT] — record that a human approved hard gate N (1 or
-# 2) for the branch's current run. This is the record-keeping step the two
-# hard gates need: sync.sh's create/mutate subcommands refuse to run
-# (require_gate) until gate 2 is recorded here, so "never skip GATE 2" is a
-# script check, not only an instruction the agent must remember across a
-# long session.
-cmd_gate_pass() (
-    local n="${1:?usage: loop gate-pass 1 --spec-file PATH --review-file PATH | 2 --scope-file PATH}"
-    shift || true
-    case "$n" in
-        1) ;;
-        2) ;;
-        *) die "gate-pass: N must be 1 or 2, got '$n'" ;;
-    esac
-    local note="" spec_file="" spec_hash="" review_file="" review_hash="" scope_file="" scope='null'
+# approve — record that a human approved the plan: the issue text, the
+# sub-issues, and the Jira epic. Nothing else is created before this.
+cmd_approve() (
+    require_config
+    local note="" review_file="" scope_file="" spec_file spec_hash review_hash snapshot_dir plan live issue operation scope epic
     while [ $# -gt 0 ]; do
+        [ $# -ge 2 ] || die "missing value for $1"
         case "$1" in
-        --note) note="$2"; shift 2 ;;
-        --spec-file) spec_file="$2"; shift 2 ;;
-        --review-file) review_file="$2"; shift 2 ;;
-        --scope-file) scope_file="$2"; shift 2 ;;
-        *) die "gate-pass: unexpected arg: $1" ;;
+        --note) note="$2" ;;
+        --review-file) review_file="$2" ;;
+        --scope-file) scope_file="$2" ;;
+        *) die "usage: loop approve --review-file PATH --scope-file PATH [--note TEXT]" ;;
         esac
+        shift 2
     done
-    if [ "$n" = 1 ]; then
-        require_config
-        [ -n "$spec_file" ] && [ -z "$scope_file" ] || die "gate 1 requires --spec-file"
-        [ -n "$review_file" ] || die "gate 1 requires --review-file"
-        [ -f "$spec_file" ] || die "spec file not found: $spec_file"
-        [ -f "$review_file" ] || die "design review file not found: $review_file"
-        spec_file="$(cd "$(dirname "$spec_file")" && pwd)/$(basename "$spec_file")"
-        review_file="$(cd "$(dirname "$review_file")" && pwd)/$(basename "$review_file")"
-        local snapshot_dir
-        snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/loop-review.XXXXXX")"
-        trap 'rm -rf -- "$snapshot_dir"' EXIT
-        cp -- "$spec_file" "$snapshot_dir/spec"
-        cp -- "$review_file" "$snapshot_dir/review"
-        spec_hash="$(git hash-object --no-filters -- "$snapshot_dir/spec")"
-        review_hash="$(git hash-object --no-filters -- "$snapshot_dir/review")"
-        python3 "$HERE/lib/spec-structure.py" --review-scope-only < "$snapshot_dir/spec" ||
-            die "spec must contain the nonempty reviewed sections: Product spec, Behaviour criteria, and Technical spec"
-        local plan
-        plan="$(python3 "$HERE/lib/spec-structure.py" --checks < "$snapshot_dir/spec")" ||
-            die "spec needs a verification plan: $(jq -r '[.findings[].message] | join("; ")' <<<"$plan")"
-        jq -cse --arg hash "$spec_hash" '
-            def text: type == "string" and test("[^[:space:]]");
-            select(length == 1) | .[0] |
-            select(type == "object" and .status == "pass" and
-                .reviewerType == "subagent" and (.reviewer | text) and
-                .specHash == $hash and (.summary | text) and
-                .unresolvedBlockers == 0 and (.scope | type == "array") and
-                ((["product-spec", "behaviour-criteria", "technical-spec"] - .scope) | length == 0))
-        ' "$snapshot_dir/review" >/dev/null || die "invalid design review: require a passing subagent review of the current spec and all required sections, with no unresolved blockers"
-        [ "$(git hash-object --no-filters -- "$spec_file")" = "$spec_hash" ] &&
-            [ "$(git hash-object --no-filters -- "$review_file")" = "$review_hash" ] ||
-            die "spec or design review changed while it was being checked"
-        jq -e --arg hash "$spec_hash" 'index([$hash])' <<<"$(state_read '.designRounds' '[]')" >/dev/null ||
-            die "this spec version has no counted design review round; run loop design-round --spec-file before its review"
-    else
-        [ -n "$scope_file" ] && [ -z "$spec_file" ] && [ -z "$review_file" ] || die "gate 2 requires --scope-file"
-        spec_hash="$(approved_spec_hash)"
-        require_config
-        require_jira_site
-        scope="$(jq -cse --arg repo "$(gh_repo)" --arg site "$JIRA_SITE" --arg project "$JIRA_PROJECT" '
-            def text: type == "string" and test("[^[:space:]]") and (test("[\\r\\n]") | not);
-            def number_id: type == "number" and . > 0 and . == floor;
-            def child: if type == "string" then text else type == "object" and (.title | text) and (.issue | number_id) end;
-            select(length == 1) | .[0] |
-            select(type == "object" and .repo == $repo and
-                has("issue") and (.issue == null or (.issue | number_id)) and
-                (if .issue == null then .baseBodyHash == null
-                 else (.baseBodyHash | type == "string" and test("^([a-f0-9]{40}|[a-f0-9]{64})$")) end) and
-                (.title | text) and (.epic | type == "string" and test("^[A-Z][A-Z0-9_]*-[0-9]+$")) and
-                (.subissues | type == "array" and all(.[]; child))) |
-            .subissues |= map(if type == "string" then {title:.,issue:null} else {title,issue} end) |
-            select(.subissues | length == (map(.title) | unique | length) and
-                ([.[].issue | select(. != null)] | length == (unique | length))) |
-            {repo, issue, baseBodyHash, title, epic, subissues, site:$site, project:$project}
-        ' "$scope_file")" || die "invalid scope file or repository mismatch"
-    fi
-    state_set_json "gate${n}" "$(jq -n --arg note "$note" --arg file "$spec_file" --arg hash "$spec_hash" --arg reviewFile "$review_file" --arg reviewHash "$review_hash" --argjson scope "$scope" '
-        {approved:true, at:(now|todate), note:$note, specHash:$hash} +
-        (if $scope == null then {specFile:$file, reviewFile:$reviewFile, reviewHash:$reviewHash} else {scope:$scope} end)
-    ')"
+    [ -f "$review_file" ] || die "approve requires --review-file with the design review"
+    [ -f "$scope_file" ] || die "approve requires --scope-file with the sub-issues and Jira choice"
+    spec_file="$(state_read '.draft.file')"
+    [ -n "$spec_file" ] && [ -f "$spec_file" ] || die "push the plan to its GitHub issue first with loop draft push"
+    review_file="$(cd "$(dirname "$review_file")" && pwd)/$(basename "$review_file")"
+    snapshot_dir="$(mktemp -d "${TMPDIR:-/tmp}/loop-review.XXXXXX")"
+    trap 'rm -rf -- "$snapshot_dir"' EXIT
+    cp -- "$spec_file" "$snapshot_dir/spec"
+    cp -- "$review_file" "$snapshot_dir/review"
+    spec_hash="$(git hash-object --no-filters -- "$snapshot_dir/spec")"
+    review_hash="$(git hash-object --no-filters -- "$snapshot_dir/review")"
+    python3 "$HERE/lib/spec-structure.py" --review-scope-only < "$snapshot_dir/spec" ||
+        die "spec must contain the nonempty reviewed sections: Product spec, Behaviour criteria, and Technical spec"
+    plan="$(python3 "$HERE/lib/spec-structure.py" --checks < "$snapshot_dir/spec")" ||
+        die "spec needs a verification plan: $(jq -r '[.findings[].message] | join("; ")' <<<"$plan")"
+    jq -cse --arg hash "$spec_hash" '
+        def text: type == "string" and test("[^[:space:]]");
+        select(length == 1) | .[0] |
+        select(type == "object" and .status == "pass" and
+            .reviewerType == "subagent" and (.reviewer | text) and
+            .specHash == $hash and (.summary | text) and
+            .unresolvedBlockers == 0 and (.scope | type == "array") and
+            ((["product-spec", "behaviour-criteria", "technical-spec"] - .scope) | length == 0))
+    ' "$snapshot_dir/review" >/dev/null || die "invalid design review: require a passing subagent review of the current spec and all required sections, with no unresolved blockers"
+    [ "$(git hash-object --no-filters -- "$spec_file")" = "$spec_hash" ] &&
+        [ "$(git hash-object --no-filters -- "$review_file")" = "$review_hash" ] ||
+        die "spec or design review changed while it was being checked"
+    jq -e --arg hash "$spec_hash" 'index([$hash])' <<<"$(state_read '.designRounds' '[]')" >/dev/null ||
+        die "this spec version has no counted design review round; run loop design-round --spec-file before its review"
+
+    issue="$(state_read '.issue')"
+    issue="${issue#\#}"
+    live="$(gh issue view "$issue" --repo "$(gh_repo)" --json number,title,body)" || die "could not read issue #$issue"
+    operation="$(state_read '.draft.operation')"
+    github_body_matches "$live" "$snapshot_dir/spec" "${operation:+<!-- loop-operation:$operation -->}" ||
+        die "issue #$issue does not show this version of the plan; run loop draft push and review it again"
+    scope="$(jq -cse --arg repo "$(gh_repo)" --arg site "$JIRA_SITE" --arg project "$JIRA_PROJECT" \
+        --argjson issue "$issue" --arg title "$(jq -er '.title' <<<"$live")" \
+        --argjson required "$(jq '.jira.required != false' "$_cfg")" '
+        def text: type == "string" and test("[^[:space:]]") and (test("[\\r\\n]") | not);
+        def number_id: type == "number" and . > 0 and . == floor;
+        def child: if type == "string" then text else type == "object" and (.title | text) and (.issue | number_id) end;
+        def epic: type == "object" and keys == ["epic"] and (.epic | type == "string" and test("^[A-Z][A-Z0-9_]*-[0-9]+$"));
+        select(length == 1) | .[0] |
+        select(type == "object" and (keys - ["jira", "subissues"] | length == 0) and
+            (.subissues | type == "array" and all(.[]; child))) |
+        if $project == "" then select(.jira == null)
+        elif $required then select(.jira | epic)
+        else select(has("jira") and (.jira == null or (.jira | epic))) end |
+        .subissues |= map(if type == "string" then {title:., issue:null} else {title, issue} end) |
+        select(.subissues | length == (map(.title) | unique | length) and
+            ([.[].issue | select(. != null)] | length == (unique | length))) |
+        {repo:$repo, issue:$issue, title:$title, subissues,
+         jira:(if .jira == null then null else {site:$site, project:$project, epic:.jira.epic} end)}
+    ' "$scope_file")" || die "invalid scope file: give unique subissues, and a jira epic where this repository needs one"
+    epic="$(jq -r '.jira.epic // empty' <<<"$scope")"
+    [ -z "$epic" ] || "$HERE/find-epic.sh" --key "$epic" >/dev/null || die "could not verify the epic $epic"
+    state_set_json approval "$(jq -n --arg note "$note" --arg spec "$spec_file" --arg specHash "$spec_hash" \
+        --arg review "$review_file" --arg reviewHash "$review_hash" --argjson scope "$scope" '
+        {approved:true, at:(now|todate), note:$note, specFile:$spec, specHash:$specHash,
+         reviewFile:$review, reviewHash:$reviewHash, scope:$scope}')"
     # The user just approved a plan, so earlier failed attempts no longer count.
-    if [ "$n" = 1 ]; then
-        state_set_json failures '{}'
-        state_set_json designRounds '[]'
-    fi
-    if [ -n "$note" ]; then
-        log "gate $n recorded as passed ($note)"
-    else
-        log "gate $n recorded as passed"
-    fi
+    state_set_json failures '{}'
+    state_set_json designRounds '[]'
+    log "approved the plan in #$issue${note:+ ($note)}"
+)
+
+# draft — keep the GitHub issue current while the plan is written.
+cmd_draft() {
+    local action="${1:-}"
+    case "$action" in
+        push | pull | comments) shift; exec "$HERE/sync.sh" "draft-$action" "$@" ;;
+        *) die "usage: loop draft push --body-file PATH [--title TEXT] | pull --body-file PATH [--gh N] | comments" ;;
+    esac
+}
+
+# publish — create the approved sub-issues and Jira tickets, then name the branch.
+cmd_publish() (
+    require_config
+    [ "$#" -eq 0 ] || { [ "$#" -eq 2 ] && [ "$1" = --slug ]; } || die "usage: loop publish [--slug SLUG]"
+    local slug="${2:-}"
+    "$HERE/sync.sh" publish
+    [ -n "$slug" ] || slug="$(state_read '.approval.scope.title' | tr '[:upper:]' '[:lower:]' |
+        sed -E 's/[^a-z0-9]+/-/g; s/^-+//' | cut -c1-50 | sed -E 's/-+$//')"
+    cmd_name_branch "$slug"
 )
 
 cmd_name_branch() (
@@ -222,8 +234,8 @@ cmd_name_branch() (
     [ -n "$branch" ] || die "check out the local work branch"
     state_file "$branch" >/dev/null || die "no active loop run; run loop start"
     [ "$(git branch --show-current)" = "$branch" ] || die "the checked out branch changed"
-    ticket="$(require_jira_ticket "$branch")"
-    if jira_branch_matches "$branch" "$ticket"; then
+    ticket="$(work_key "$branch")"
+    if branch_matches "$branch" "$ticket"; then
         if [ "$(state_read '.renameTo' '' "$branch")" = "$branch" ]; then
             state_set branch "$branch" "$branch"
             state_set_json renameTo null "$branch"
@@ -256,9 +268,9 @@ cmd_check_names() {
     local branch ticket
     branch="$(git branch --show-current)"
     [ -n "$branch" ] || die "check out the local work branch"
-    ticket="$(require_jira_ticket "$branch")"
-    jira_branch_matches "$branch" "$ticket" || die "branch $branch must start with $ticket; run loop name-branch <slug>"
-    jira_title_matches "$1" "$ticket" || die "PR title must start with $ticket"
+    ticket="$(work_key "$branch")"
+    branch_matches "$branch" "$ticket" || die "branch $branch must start with $ticket; run loop name-branch <slug>"
+    title_matches "$1" "$ticket" || die "PR title must start with $ticket"
     log "branch and PR title match $ticket"
 }
 
@@ -413,7 +425,7 @@ cmd_allow_retry() (
 
 sub="${1:-}"; shift || true
 case "$sub" in
-    start | design-round | gate-pass | name-branch | verify | prove-fail | review | record-review | allow-retry)
+    start | design-round | approve | publish | name-branch | verify | prove-fail | review | record-review | allow-retry)
         if [ -z "${LOOP_WRITE_LOCK:-}" ]; then
             exec python3 "$HERE/lib/with-lock.py" "$HERE/loop" "$sub" "$@"
         fi ;;
@@ -422,7 +434,9 @@ case "$sub" in
     setup)     cmd_setup "$@";;
     start)     cmd_start "$@";;
     design-round) cmd_design_round "$@";;
-    gate-pass) cmd_gate_pass "$@";;
+    draft)     cmd_draft "$@";;
+    approve)   cmd_approve "$@";;
+    publish)   cmd_publish "$@";;
     config)    cmd_config "$@";;
     find-epic) exec "$HERE/find-epic.sh" "$@";;
     sync)      exec "$HERE/sync.sh" "$@";;

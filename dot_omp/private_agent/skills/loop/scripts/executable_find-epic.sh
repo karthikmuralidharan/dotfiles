@@ -12,6 +12,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/common.sh
 source "$HERE/lib/common.sh"
 require_config
+require_jira_config
 
 query="${1:-}"
 [ -n "$query" ] || die "usage: loop find-epic <keywords> | --key <epic-key>"

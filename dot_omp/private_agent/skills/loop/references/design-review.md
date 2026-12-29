@@ -47,7 +47,7 @@ Each spec version that gets a review is one round. Another review of the same
 version does not count again. `loop design-round` refuses a fourth version.
 Then stop revising. Show the user the open findings, what each round changed,
 and the decisions that you need. If the user agrees to more rounds, run
-`loop allow-retry --note <reason>`. This allows three more. Gate 1 also clears
+`loop allow-retry --note <reason>`. This allows three more. An approval also clears
 the count, and it accepts only a counted spec version.
 
 Collect all findings of a round and fix them together. Do not spend a round on
@@ -83,8 +83,8 @@ evidence.
 }
 ```
 
-After the user approves the spec, pass this record with `--review-file` to
-`loop gate-pass 1`. The CLI validates private snapshots of the record and spec,
+After the user approves the plan, pass this record with `--review-file` to
+`loop approve`. The CLI validates private snapshots of the record and spec,
 checks that the reviewed sections exist, and pins both hashes. It cannot prove
 that the reviewer was a fresh subagent or that the claimed scope was reviewed.
 The supervising session must ensure those facts and show the findings to the user.

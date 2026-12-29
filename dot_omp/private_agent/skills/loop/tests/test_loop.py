@@ -74,7 +74,7 @@ if Path(sys.argv[0]).name == 'jira-mcp-mock.py':
     elif uri == '/issue' and method == 'POST':
         fields = json.loads(value('-d'))['fields']
         key = f'ENG-{50+len(db["jira"])}'
-        fields['status'] = {'name':'Open'}
+        fields['status'] = {'name':'Open','statusCategory':{'key':'new'}}
         db['jira'][key] = {'key':key,'fields':fields}
         event('jira-create')
         if mode == 'lose-jira':
@@ -99,8 +99,13 @@ if Path(sys.argv[0]).name == 'jira-mcp-mock.py':
             result = {'transitions':[{'id':'1','to':{'name':'In Progress'}},{'id':'2','to':{'name':'Done'}}]}
         else:
             target = {'1':'In Progress','2':'Done'}[json.loads(value('-d'))['transition']['id']]
-            db['jira'][key]['fields']['status']['name'] = target
+            db['jira'][key]['fields']['status'] = {'name':target}
             event('jira-status:'+target)
+    elif uri.startswith('/issue/') and method == 'PUT':
+        key = uri.split('/')[2]
+        db['jira'][key]['fields'].update(json.loads(value('-d'))['fields'])
+        event('jira-edit')
+        result = {'key':key}
     elif uri.startswith('/issue/'):
         key = uri.split('/')[2]
         result = db['jira'].get(key)
@@ -126,14 +131,20 @@ if a == ['issue','create']:
     print(issue_url(number))
 elif a == ['issue','edit']:
     issue = db['github'][args[2]]
-    file = value('--body-file')
-    issue['body'] = sys.stdin.read() if file == '-' else Path(file).read_text()
-    event('github-edit')
+    if '--add-label' in args:
+        issue['labels'].append(value('--add-label'))
+    elif '--remove-label' in args:
+        issue['labels'] = [name for name in issue['labels'] if name != value('--remove-label')]
+    else:
+        issue['title'] = value('--title')
+        issue['body'] = Path(value('--body-file')).read_bytes().decode()
+        event('github-edit')
+    save()
 elif a == ['issue','view']:
     issue = db['github'][args[2]]
     gh_result(issue if '-q' not in args else issue['body'])
 elif a == ['label','create']:
-    raise AssertionError('issue creation must not mutate repository labels')
+    assert args[2] == 'loop:draft'
 elif a == ['api','-X'] and args[2:3] == ['POST']:
     path = args[3]
     assert path.endswith('/comments')
@@ -259,18 +270,21 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
         folder.mkdir()
         (folder/'config.json').write_text('{"gh":{"repo":"org/test"},"jira":{"site":"trusted.example.invalid","project":"ENG"}}')
         (folder/'spec.md').write_text(design_spec('The approved report spec.'))
-        (folder/'scope.json').write_text('{"repo":"org/test","issue":null,"title":"Export reports","epic":"ENG-17","subissues":["Add export"]}')
+        (folder/'scope.json').write_text('{"jira":{"epic":"ENG-17"},"subissues":["Add export"]}')
     def write_design_review(work):
         spec_hash = run('git','hash-object','--no-filters','--','.loop/spec.md',working=work).stdout.strip()
         review = {'status':'pass', 'reviewerType':'subagent', 'reviewer':'reviewer-run-1',
                   'specHash':spec_hash, 'scope':['product-spec','behaviour-criteria','technical-spec'],
                   'unresolvedBlockers':0, 'summary':'Reviewed the product and technical design.'}
         (work/'.loop/design-review.json').write_text(json.dumps(review))
-    def approve(work):
+    def push(title, **kwargs):
+        return loop('draft','push','--title',title,'--body-file','.loop/spec.md',**kwargs)
+    approval = ('approve','--review-file','.loop/design-review.json','--scope-file','.loop/scope.json')
+    def approve(work, title='Export reports'):
+        push(title,working=work)
         write_design_review(work)
         loop('design-round','--spec-file','.loop/spec.md',working=work)
-        loop('gate-pass','1','--spec-file','.loop/spec.md','--review-file','.loop/design-review.json',working=work)
-        loop('gate-pass','2','--scope-file','.loop/scope.json',working=work)
+        loop(*approval,working=work)
     def change_pr(**changes):
         data = load()
         data['pr'].update(changes)
@@ -304,9 +318,42 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     assert 'not available through MCP' in loop('sync','verify',ok=False).stderr
     config_path.write_text(saved_config)
     loop('sync','verify')
-    assert 'gate 1 is not recorded' in loop('gate-pass','2','--scope-file','.loop/scope.json',ok=False).stderr
-    gate_one = ('gate-pass','1','--spec-file','.loop/spec.md')
-    assert 'requires --review-file' in loop(*gate_one,ok=False).stderr
+    assert 'requires --review-file' in loop('approve',ok=False).stderr
+    write_design_review(repo)
+    assert 'push the plan to its GitHub issue first' in loop(*approval,ok=False).stderr
+
+    assert 'needs --title' in loop('draft','push','--body-file','.loop/spec.md',ok=False).stderr
+    push('Export reports',ok=False,mode='lose-github')
+    assert event_count('github-create') == 1
+    assert push('Export reports').stdout.strip() == '#212'
+    assert event_count('github-create') == 1 and event_count('github-edit') == 0
+    assert 'loop:draft' in load()['github']['212']['labels']
+    spec_file = repo/'.loop/spec.md'
+    first_draft = spec_file.read_text()
+    spec_file.write_text(first_draft + '\nA later draft.\n')
+    loop('draft','push','--body-file','.loop/spec.md')
+    assert 'A later draft.' in load()['github']['212']['body'] and event_count('github-edit') == 1
+    data = load()
+    data['github']['212']['body'] = data['github']['212']['body'].replace('A later draft.', 'A reviewer edit.')
+    data['comments']['212'] = [{'id':1,'body':'Please cover empty reports.','user':{'login':'reviewer'}}]
+    write(data)
+    spec_file.write_text(first_draft + '\nA local edit.\n')
+    conflict = loop('draft','push','--body-file','.loop/spec.md',ok=False).stderr
+    assert 'changed on GitHub since the last sync' in conflict and '-A reviewer edit.' in conflict, conflict
+    assert 'A reviewer edit.' in load()['github']['212']['body']
+    assert 'has changes that are not on GitHub' in loop('draft','pull','--body-file','.loop/spec.md',ok=False).stderr
+    loop('draft','pull','--body-file','.loop/remote.md')
+    assert (repo/'.loop/remote.md').read_text() == first_draft + '\nA reviewer edit.\n'
+    spec_file.write_text(first_draft)
+    loop('draft','push','--body-file','.loop/spec.md')
+    assert 'A reviewer edit.' not in load()['github']['212']['body']
+    comment, = json.loads(loop('draft','comments').stdout)
+    assert comment['author'] == 'reviewer' and comment['body'] == 'Please cover empty reports.'
+    data = load()
+    data['comments'] = {}
+    write(data)
+    print('PASS the GitHub issue holds each draft, and an edit on GitHub is never overwritten')
+
     write_design_review(repo)
     design_review = repo/'.loop/design-review.json'
     spec_path = repo/'.loop/spec.md'
@@ -320,14 +367,14 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
                      '## Technical spec\n<!-- more\nnotes -->\n'):
         spec_path.write_text(bad_spec)
         write_design_review(repo)
-        assert 'reviewed sections' in loop(*gate_one,'--review-file',str(design_review),ok=False).stderr
+        assert 'reviewed sections' in loop(*approval,ok=False).stderr
     for bad_plan, message in ((saved_spec.replace('BC-1: ', ''), 'needs an ID'),
                               (saved_spec.replace('when it succeeds, ', ''), 'needs Given, When, and Then'),
                               (saved_spec.replace('  - **Covers** BC-1\n', ''), 'no Run command that covers it'),
                               (saved_spec.split('## Plan')[0], 'one Plan heading')):
         spec_path.write_text(bad_plan)
         write_design_review(repo)
-        result = loop(*gate_one,'--review-file',str(design_review),ok=False).stderr
+        result = loop(*approval,ok=False).stderr
         assert 'spec needs a verification plan' in result and message in result, result
     scope_check = entry.parent/'lib/spec-structure.py'
     for prefix in ('```xml\n<!--\n```\n',
@@ -344,7 +391,7 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
                    {'reviewer':''}, {'scope':['product-spec']}, {'unresolvedBlockers':1},
                    {'summary':''}, {'scope':'product-spec'}):
         design_review.write_text(json.dumps({**original_review, **change}))
-        assert 'invalid design review' in loop(*gate_one,'--review-file',str(design_review),ok=False).stderr
+        assert 'invalid design review' in loop(*approval,ok=False).stderr
     invalid = {**original_review, 'status':'fail'}
     design_review.write_text(json.dumps(invalid))
     real_jq = shutil.which('jq', path=env['PATH'])
@@ -372,17 +419,17 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     race_jq.chmod(0o755)
     race_env = dict(env, PATH=f'{race_bin}:{env["PATH"]}', REAL_JQ=real_jq,
                     RACE_REVIEW=str(design_review), RACE_VALID=json.dumps(original_review))
-    assert 'invalid design review' in loop(*gate_one,'--review-file',str(design_review),
+    assert 'invalid design review' in loop(*approval,
                                            ok=False,selected=race_env).stderr
     for target in (spec_path, design_review):
         spec_path.write_text(saved_spec)
         write_design_review(repo)
         change_env = dict(race_env, MUTATE_TARGET=str(target))
         assert 'changed while it was being checked' in loop(
-            *gate_one,'--review-file',str(design_review),ok=False,selected=change_env).stderr
+            *approval,ok=False,selected=change_env).stderr
     spec_path.write_text(saved_spec)
     write_design_review(repo)
-    assert 'no counted design review round' in loop(*gate_one,'--review-file',str(design_review),ok=False).stderr
+    assert 'no counted design review round' in loop(*approval,ok=False).stderr
     design_round = ('design-round','--spec-file','.loop/spec.md')
     for number in (1, 2, 3):
         spec_path.write_text(saved_spec + f'\nDraft {number}.\n')
@@ -391,112 +438,160 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     assert 'design review rounds: 3 of 3 used' in loop('where').stdout
     spec_path.write_text(saved_spec)
     assert 'stop revising the spec' in loop(*design_round,ok=False).stderr
-    assert 'no counted design review round' in loop(*gate_one,'--review-file',str(design_review),ok=False).stderr
+    assert 'no counted design review round' in loop(*approval,ok=False).stderr
     loop('allow-retry','--note','One more design round')
     assert 'round 1 of 3' in loop(*design_round).stderr
     approve(repo)
     assert 'design review rounds' not in loop('where').stdout
-    print('PASS a fourth design review round needs the user, and gate 1 accepts only a counted spec')
+    print('PASS a fourth design review round needs the user, and the approval accepts only a counted spec')
     saved_review = design_review.read_text()
     design_review.write_text(saved_review + '\n')
-    assert 'gate 1: STALE' in loop('where',ok=False).stdout
+    assert 'plan: STALE' in loop('where',ok=False).stdout
     design_review.unlink()
-    assert 'gate 1: STALE' in loop('where',ok=False).stdout
+    assert 'plan: STALE' in loop('where',ok=False).stdout
     design_review.write_text(saved_review)
     state = Path(loop('state-path').stdout.strip())
-    recorded = json.loads(state.read_text())
-    legacy = json.loads(state.read_text())
-    del legacy['gate1']['reviewFile']
-    del legacy['gate1']['reviewHash']
-    state.write_text(json.dumps(legacy))
-    assert 'design review: not recorded (legacy approval)' in loop('where').stdout
-    state.write_text(json.dumps(recorded))
     print('PASS design review is required, scoped, tied to the spec, and pinned')
-    create = ('sync','create-issue','--title','Export reports','--body-file','.loop/spec.md')
-    altered = repo/'.loop/changed.md'
-    altered.write_text('Not approved\n')
-    assert 'differs from the approved spec' in loop(*create[:-1],'.loop/changed.md',ok=False).stderr
-    assert 'outside the approved scope' in loop(*create[:3],'Different',*create[4:],ok=False).stderr
+
+    scope_file = repo/'.loop/scope.json'
+    saved_scope = scope_file.read_text()
+    optional = json.loads(saved_config)
+    optional['jira']['required'] = False
+    without = {'gh':optional['gh']}
+    def scope_result(settings, scope):
+        config_path.write_text(json.dumps(settings))
+        scope_file.write_text(json.dumps(scope))
+        write_design_review(repo)
+        loop('design-round','--spec-file','.loop/spec.md')
+        result = subprocess.run([str(entry),*approval],cwd=repo,env=env,capture_output=True,text=True,timeout=25)
+        return result.returncode == 0
+    mapped, epic_scope = json.loads(saved_config), {'jira':{'epic':'ENG-17'},'subissues':[]}
+    for settings, scope, accepted in (
+            (mapped, epic_scope, True), (mapped, {'jira':None,'subissues':[]}, False), (mapped, {'subissues':[]}, False),
+            (mapped, {'jira':{'epic':'ENG-99'},'subissues':[]}, False), (mapped, {**epic_scope,'subissues':['A','A']}, False),
+            (optional, {'jira':None,'subissues':[]}, True), (optional, {'subissues':[]}, False), (optional, epic_scope, True),
+            (without, {'subissues':[]}, True), (without, epic_scope, False)):
+        assert scope_result(settings, scope) == accepted, (settings, scope)
+    assert scope_result(json.loads(saved_config), json.loads(saved_scope))
+    config_path.write_text(saved_config)
     other_repo = dict(env, LOOP_GH_REPO='another/repo')
-    assert 'record ticket approval for this GitHub repository' in loop(*create,ok=False,selected=other_repo).stderr
-    assert event_count('github-create') == 0
-    print('PASS trusted Jira host and approved body, title, repository')
-
-    loop(*create,ok=False,mode='lose-github')
-    assert event_count('github-create') == 1
-    assert loop(*create).stdout.strip() == '#212'
-    assert event_count('github-create') == 1
-    other = root/'other'
-    run('git','worktree','add','-qb','draft/export-other',str(other))
-    configure(other)
-    approve(other)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        numbers = list(pool.map(lambda work:loop(*create,working=work).stdout.strip(), (repo,other)))
-    assert numbers == ['#212','#212'] and event_count('github-create') == 1
-    print('PASS GitHub lost response recovery and same-operation dedupe across worktrees')
-
-    mirrors = ('sync','mirror-jira','--gh','212','--epic','ENG-17')
-    assert 'differs from the approved scope' in loop(*mirrors[:-1],'ENG-99',ok=False).stderr
-    wrong = load()
-    wrong['jira']['ENG-80'] = {'key':'ENG-80','fields':{
-        'parent':{'key':'ENG-99'},'project':{'key':'ENG'},'description':'Mirrors https://github.com/org/test/issues/212',
-        'labels':['gh-issue-212'],'issuetype':{'name':'Story'}}}
-    write(wrong)
-    assert 'under ENG-17' in loop(*mirrors,ok=False).stderr
-    clean = load()
-    del clean['jira']['ENG-80']
-    write(clean)
-    loop(*mirrors,ok=False,mode='lose-jira')
-    assert event_count('jira-create') == 1
-    loop(*mirrors,ok=False,mode='lose-link')
-    assert event_count('jira-link') == 1
-    assert loop(*mirrors).stdout.strip() == 'ENG-51'
-    assert event_count('jira-create') == 1 and event_count('jira-link') == 1
-    child = ('sync','add-subissue','--parent','212','--title','Add export')
-    loop(*child,ok=False,mode='lose-attach')
-    assert loop(*child).stdout.strip() == '#213'
-    assert event_count('github-create') == 2 and event_count('github-attach') == 1
-    subtask = ('sync','mirror-subtask','--gh','213','--jira-parent','ENG-51')
-    loop(*subtask,ok=False,mode='lose-link-invisible')
-    assert 'unresolved' in loop(*subtask,ok=False).stderr
-    assert event_count('jira-link-attempt') == 1
+    assert 'different GitHub repository' in loop('publish',ok=False,selected=other_repo).stderr
     data = load()
-    data['links']['ENG-52'] = {'id':'2','object':{'url':'https://github.com/org/test/issues/213'}}
+    approved_body = data['github']['212']['body']
+    data['github']['212']['body'] = 'Changed after approval'
     write(data)
-    assert loop(*subtask).stdout.strip() == 'ENG-52'
-    assert event_count('jira-create') == 2 and event_count('jira-link-attempt') == 1
-    print('PASS Jira hierarchy, lost Jira acknowledgement, and orphan GitHub child recovery')
+    assert 'differs from the approved plan' in loop('publish',ok=False).stderr
+    assert 'does not show this version' in loop('design-round','--spec-file','.loop/spec.md') .stderr + loop(*approval,ok=False).stderr
+    data['github']['212']['body'] = approved_body
+    write(data)
+    assert event_count('github-create') == 1 and event_count('jira-create') == 0
+    assert 'publish: PENDING' in loop('where').stdout
+    assert 'not published' in loop('verify',ok=False).stderr
+    print('PASS one approval covers the live issue, the sub-issues, and the Jira choice of the repository')
 
-    path_before_rename = loop('state-path').stdout.strip()
-    assert loop('name-branch','export').stdout.strip() == 'ENG-51-export'
-    assert loop('state-path').stdout.strip() == path_before_rename
+    publish = ('publish','--slug','export')
+    loop(*publish,ok=False,mode='lose-attach')
+    data = load()
+    data['jira']['ENG-80'] = {'key':'ENG-80','fields':{'summary':'Export reports',
+        'parent':{'key':'ENG-99'},'project':{'key':'ENG'},'description':'Mirrors https://github.com/org/test/issues/212',
+        'status':{'name':'Open'},'labels':['gh-issue-212'],'issuetype':{'name':'Story'}}}
+    write(data)
+    assert 'is not a Story for #212 under ENG-17' in loop(*publish,ok=False).stderr
+    data = load()
+    del data['jira']['ENG-80']
+    write(data)
+    assert event_count('github-create') == 2 and event_count('github-attach') == 1
+    loop(*publish,ok=False,mode='lose-jira')
+    assert event_count('jira-create') == 1
+    loop(*publish,ok=False,mode='lose-comment')
+    loop(*publish,ok=False,mode='lose-link')
+    assert event_count('jira-link') == 1
+    loop(*publish,ok=False,mode='lose-link-invisible')
+    assert event_count('jira-create') == 2 and event_count('jira-link-attempt') == 1
+    blocked = loop(*publish,ok=False).stderr
+    assert 'is unresolved (jira-remotelink 213 ENG-52)' in blocked and event_count('jira-link-attempt') == 1, blocked
+    data = load()
+    data['links']['ENG-52'] = {'id':'2','object':{'url':'https://github.com/org/test/issues/213','title':'x'}}
+    write(data)
+    path_before = loop('state-path').stdout.strip()
+    assert loop(*publish).stdout.strip() == 'ENG-51-export'
+    assert loop('state-path').stdout.strip() == path_before
+    loop('publish')
+    assert event_count('github-create') == 2 and event_count('jira-create') == 2 and event_count('jira-link') == 1
+    assert [len(load()['comments'][number]) for number in ('212','213')] == [1,1]
+    assert 'loop:draft' not in load()['github']['212']['labels']
+    tickets = load()['jira']
+    assert tickets['ENG-52']['fields']['parent'] == {'key':'ENG-51'}
+    assert all(tickets[key]['fields']['status']['name'] == 'In Progress' for key in ('ENG-51','ENG-52'))
+    print('PASS publish recovers from each lost response without a duplicate record')
+
+    def reconcile(*args, **kwargs):
+        return loop('sync','jira','--gh','212',*args,**kwargs).stderr
+    def child(**changes):
+        data = load()
+        data['github']['213'].update(changes)
+        write(data)
+    def ticket_status(key='ENG-52'):
+        return load()['jira'][key]['fields']['status']['name']
+    assert reconcile() == ''
+    child(title='Add CSV export',state='closed')
+    before = load()
+    preview = reconcile('--dry-run')
+    assert "title 'Add export' -> 'Add CSV export'" in preview and 'status In Progress -> Done' in preview, preview
+    assert load() == before
+    assert reconcile() == preview and reconcile() == ''
+    assert ticket_status() == 'Done' and load()['jira']['ENG-52']['fields']['summary'] == 'Add CSV export'
+    child(title='Add export',state='open')
+    reconcile()
+    assert ticket_status() == 'In Progress'
+    data = load()
+    data['jira']['ENG-52']['fields']['status'] = {'name':'In Review'}
+    write(data)
+    assert reconcile() == '' and ticket_status() == 'In Review'
+    child(state='closed',state_reason='not_planned')
+    assert 'closed as not_planned; ENG-52 stays at In Review' in reconcile()
+    child(state='open',state_reason=None)
+    data = load()
+    data['github']['214'] = {'number':214,'node_id':'214','title':'Fresh issue','body':'','state':'open','labels':[]}
+    write(data)
+    assert 'give its epic with --epic' in loop('sync','jira','--gh','214',ok=False).stderr
+    assert "create Story 'Fresh issue'" in loop('sync','jira','--gh','214','--dry-run').stderr
+    assert event_count('jira-create') == 2
+    data = load()
+    del data['github']['214']
+    write(data)
+    print('PASS the reconcile script corrects Jira from GitHub and changes nothing on a second run')
+
     assert loop('check-names','ENG-51 feat: export reports').returncode == 0
     good = load()['pr'].copy()
-    change_pr(headRepositoryOwner={'login':'fork'},state='MERGED')
-    assert 'bind the pull request' in loop('sync','auto-status','--pr','7',ok=False).stderr
-    change_pr(state='OPEN')
+    change_pr(headRepositoryOwner={'login':'fork'})
     assert 'does not match the intended' in loop('bind-pr','--pr','7','--base','main',ok=False).stderr
     change_pr(**good)
     change_pr(body='~~~text' + chr(10) + 'Refs #212' + chr(10) + '~~~', closingIssuesReferences=[])
     assert 'does not match the intended' in loop('bind-pr','--pr','7','--base','main',ok=False).stderr
     loop('bind-pr','--pr','7','--base','main','--mode','partial')
-    loop('sync','auto-status','--pr','7')
-    assert event_count('jira-status:In Progress') == 1
     change_pr(state='MERGED')
-    loop('sync','auto-status','--pr','7')
-    assert event_count('jira-status:Done') == 0
+    loop('sync','jira')
+    assert ticket_status('ENG-51') == 'In Progress'
     data = load()
     data['prs'] = {'7':data['pr']}
     good = dict(good,number=8)
     data['pr'] = good
+    data['github']['212']['title'] = 'Export reports'
     write(data)
     loop('bind-pr','--pr','8','--base','main')
-    change_pr(state='MERGED',headRepositoryOwner={'login':'fork'})
-    assert 'differs from the binding' in loop('sync','auto-status','--pr','8',ok=False).stderr
-    assert event_count('jira-status:Done') == 0
-    change_pr(**dict(good,state='MERGED'))
-    loop('sync','auto-status','--pr','8')
-    assert event_count('jira-status:Done') == 1
+    data = load()
+    data['github']['212']['state'] = 'closed'
+    write(data)
+    loop('sync','jira')
+    assert ticket_status('ENG-51') == 'Done'
+    data = load()
+    data['github']['212']['state'] = 'open'
+    data['links'].pop('ENG-51')
+    write(data)
+    # A Jira failure only warns, and the binding still succeeds.
+    assert 'Jira is behind GitHub' in loop('bind-pr','--pr','8','--base','main',mode='lose-link').stderr
+    loop('sync','jira')
     print('PASS explicit PR binding rejects fork substitutions and fenced references')
 
     change_pr(**good)
@@ -837,80 +932,57 @@ os.execv(os.environ['REAL_JQ'], [os.environ['REAL_JQ'], *args])
     assert loop('start').stdout.strip() != Path(path_one).stem
     print('PASS nested repositories and recreated branches cannot reuse approvals')
 
-    config_one = repo/'.loop/scope.json'
-    config_one.write_text('{"repo":"org/test","issue":null,"title":"Another report","epic":"ENG-17","subissues":[]}')
-    approve(repo)
-    two = root/'two'
-    run('git','worktree','add','-qb','draft/another',str(two))
-    configure(two)
-    (two/'.loop/scope.json').write_text(config_one.read_text())
-    approve(two)
-    duplicate = ('sync','create-issue','--title','Another report','--body-file','.loop/spec.md')
+    scope_file.write_text('{"jira":{"epic":"ENG-17"},"subissues":[]}')
+    run('git','switch','-qc','draft/another')
+    loop('start')
     before = event_count('github-create')
     with ThreadPoolExecutor(max_workers=2) as pool:
-        numbers = list(pool.map(lambda work:loop(*duplicate,working=work).stdout.strip(), (repo,two)))
+        numbers = list(pool.map(lambda _:push('Another report').stdout.strip(), range(2)))
     assert numbers[0] == numbers[1] and event_count('github-create') == before + 1
-    print('PASS two genuinely concurrent first creates produce one issue')
+    print('PASS two genuinely concurrent first drafts produce one issue')
 
     run('git','switch','-qc','draft/unconfirmed')
-    config_one.write_text('{"repo":"org/test","issue":null,"title":"Unconfirmed report","epic":"ENG-17","subissues":[]}')
-    approve(repo)
-    pending = ('sync','create-issue','--title','Unconfirmed report','--body-file','.loop/spec.md')
-    loop(*pending,ok=False,mode='reject-before-create')
+    push('Unconfirmed report',ok=False,mode='reject-before-create')
     before = event_count('github-create')
-    blocked = loop(*pending,ok=False).stderr
+    blocked = push('Unconfirmed report',ok=False).stderr
     import re
     match = re.search(r'create ([a-z0-9]+) is unresolved',blocked)
     assert match is not None, blocked
     ident = match.group(1)
     assert event_count('github-create') == before
     loop('sync','clear-unconfirmed','--operation',ident)
-    loop(*pending)
+    push('Unconfirmed report')
     assert event_count('github-create') == before + 1
     print('PASS an unresolved create requires reconciliation before another request')
 
     run('git','switch','-qc','draft/adopt')
     data = load()
-    data['github']['500'] = {'number':500,'title':'Adopt report','body':'Existing content','labels':[]}
+    data['github']['500'] = {'number':500,'node_id':'500','title':'Adopt report','body':'Existing\r\ncontent','labels':[],'state':'open'}
+    data['github']['900'] = {'number':900,'node_id':'900','title':'Use existing','body':'Existing child','labels':[],'state':'open'}
     write(data)
-    reviewed = json.loads(loop('sync','review-issue','--gh','500').stdout)
-    config_one.write_text(json.dumps({'repo':'org/test','issue':500,'title':'Adopt report','epic':'ENG-17',
-                                     'baseBodyHash':reviewed['baseBodyHash'],'subissues':['Use existing']}))
-    (repo/'.gitattributes').write_text('*.md text eol=lf' + chr(10))
-    (repo/'.loop/spec.md').write_bytes(design_spec('Approved replacement spec.').replace('\n','\r\n').encode())
-    approve(repo)
-    adopt = ('sync','update-issue','--gh','500','--body-file','.loop/spec.md')
-    changed = load()
-    changed['github']['500']['body'] = 'Another user edited the reviewed issue'
-    write(changed)
-    assert 'changed since review' in loop(*adopt,ok=False).stderr
-    assert load()['github']['500']['body'] == 'Another user edited the reviewed issue'
-    changed['github']['500']['body'] = reviewed['body']
-    changed['github']['900'] = {'number':900,'title':'Use existing','body':'Existing child'}
-    write(changed)
-    loop(*adopt)
-    assert 'not the result of the approved child create' in loop(
-        'sync','add-subissue','--parent','500','--title','Use existing','--existing','900',ok=False).stderr
-    new_scope = json.loads(config_one.read_text())
-    new_scope['subissues'] = [{'title':'Use existing','issue':900}]
-    config_one.write_text(json.dumps(new_scope))
-    loop('gate-pass','2','--scope-file','.loop/scope.json')
-    assert loop('sync','add-subissue','--parent','500','--title','Use existing','--existing','900').stdout.strip() == '#900'
-    loop('sync','mirror-jira','--gh','500','--epic','ENG-17',mode='lose-comment',ok=False)
-    loop('sync','mirror-jira','--gh','500','--epic','ENG-17')
-    assert len(load()['comments']['500']) == 1
-    before = event_count('github-edit')
-    loop(*adopt)
-    assert event_count('github-edit') == before
-    assert 'JIRA: ENG-' in load()['comments']['500'][0]['body']
-    assert 'JIRA: ENG-' not in load()['github']['500']['body']
-    (repo/'.loop/spec.md').write_text(design_spec('A new approved spec.'))
-    assert 'invalid design review' in loop(*gate_one,'--review-file',str(design_review),ok=False).stderr
-    write_design_review(repo)
+    loop('draft','pull','--gh','500','--body-file','.loop/adopted.md')
+    assert (repo/'.loop/adopted.md').read_bytes() == b'Existing\ncontent\n'
+    config_path.write_text(json.dumps(optional))
+    scope_file.write_text('{"jira":null,"subissues":["Use existing"]}')
+    spec_file.write_bytes(design_spec('Approved replacement spec.').replace('\n','\r\n').encode())
+    tickets = event_count('jira-create')
+    approve(repo,'Adopt report')
+    data = load()
+    data['children']['500'] = ['900']
+    write(data)
+    assert 'not the result of the approved child create' in loop('publish',ok=False).stderr
+    scope_file.write_text('{"jira":null,"subissues":[{"title":"Use existing","issue":900}]}')
     loop('design-round','--spec-file','.loop/spec.md')
-    loop(*gate_one,'--review-file',str(design_review))
-    assert 'gate 2: STALE' in loop('where',ok=False).stdout
-    print('PASS reviewed issue bytes, exact child IDs, append-only links, and stale approval checks')
+    loop(*approval)
+    assert loop('publish').stdout.strip() == '500-adopt-report'
+    assert event_count('jira-create') == tickets and 'loop-operation' not in load()['github']['500']['body']
+    assert 'jira: none' in loop('where').stdout
+    loop('check-names','feat: adopt the report')
+    spec_file.write_text(design_spec('A new plan.'))
+    assert 'plan: STALE' in loop('where',ok=False).stdout
+    assert 'invalid design review' in loop(*approval,ok=False).stderr
+    config_path.write_text(saved_config)
+    print('PASS an adopted issue keeps its identity, and a task without Jira uses the issue number')
 
     draft = root / 'draft.md'
     fence = chr(96) * 3
@@ -1023,12 +1095,16 @@ store.write("report.csv", data)
     setup_repo = root/'setup-repo'
     setup_repo.mkdir()
     run('git','init','-q',working=setup_repo)
-    setup = subprocess.run([str(entry),'setup'],cwd=setup_repo,env=env,input='org/test\nENG\n',
+    setup = subprocess.run([str(entry),'setup'],cwd=setup_repo,env=env,input='org/test\n\nENG\nn\n',
                            text=True,capture_output=True,timeout=25)
     assert setup.returncode == 0, setup.stderr
     setup_config = json.loads((setup_repo/'.loop/config.json').read_text())
-    assert setup_config['jira'] == {'site':'trusted.example.invalid','project':'ENG'}
+    assert setup_config['jira'] == {'site':'trusted.example.invalid','project':'ENG','required':False}
     assert (setup_repo/'.gitignore').read_text().find('.loop/') >= 0
+    plain = subprocess.run([str(entry),'setup'],cwd=setup_repo,env=env,input='org/test\nn\n',
+                           text=True,capture_output=True,timeout=25)
+    assert plain.returncode == 0, plain.stderr
+    assert json.loads((setup_repo/'.loop/config.json').read_text()) == {'gh':{'repo':'org/test'}}
     rejected_repo = root/'rejected-setup'
     rejected_repo.mkdir()
     run('git','init','-q',working=rejected_repo)

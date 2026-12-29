@@ -349,7 +349,7 @@ for lines in steps(top["Plan"]):
 if not plan_titles:
     error("plan", "add at least one plan item")
 if strict:
-    # Read the checks as gate 1 and loop verify do: commented-out lines do not count.
+    # Read the checks as loop approve and loop verify do: commented-out lines do not count.
     visible = sections(list(markdown(source, ignore_comments=True)), 2)
     if all(len(visible.get(name, [])) == 1 for name in ("Behaviour criteria", "Plan")):
         verification_plan(visible["Behaviour criteria"][0], visible["Plan"][0])

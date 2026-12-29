@@ -229,6 +229,23 @@ class JiraMcpTests(unittest.TestCase):
         body["fields"]["description"]["content"] = [{"type": "unsupported"}]
         self.request("POST", "/issue", "-d", json.dumps(body), ok=False)
 
+    def test_create_passes_extra_fields(self):
+        self.server.results["Atlassian_createJiraIssue"] = {"key": "ABC-10", "id": "10"}
+        extra = [{"name": "Team", "value": "Platform"}]
+        body = {"fields": {"project": {"key": "ABC"}, "issuetype": {"name": "Story"}, "summary": "Title"}, "extraFields": extra}
+        self.request("POST", "/issue", "-d", json.dumps(body))
+        self.assertEqual([a for n, a in self.server.calls if n == "Atlassian_createJiraIssue"][0]["fields"], extra)
+
+    def test_summary_edit_is_confirmed(self):
+        self.server.results["Atlassian_editJiraIssue"] = {"unexpected": "non-error response shape"}
+        self.server.results["Atlassian_getJiraIssue"] = {"key": "ABC-1", "fields": {"summary": "New title"}}
+        self.request("PUT", "/issue/ABC-1", "-d", '{"fields":{"summary":"New title"}}')
+        calls = [a for n, a in self.server.calls if n == "Atlassian_editJiraIssue"]
+        self.assertEqual(calls[0]["fields"], [{"id": "summary", "value": "New title"}])
+        self.request("PUT", "/issue/ABC-1", "-d", '{"fields":{"summary":"Other"}}', ok=False)
+        self.request("PUT", "/issue/ABC-1", "-d", '{"fields":{"priority":"High"}}', ok=False)
+        self.assertEqual(len([1 for n, _ in self.server.calls if n == "Atlassian_editJiraIssue"]), 2)
+
     def test_remote_links_are_normalized_and_created_once(self):
         self.server.results["Atlassian_listJiraIssueRemoteIssueLinks"] = [{"id": 7, "relationship": "links to", "object": {"url": "https://github.com/org/repo/issues/1", "title": "Issue"}}]
         links = self.request("GET", "/issue/ABC-1/remotelink")
