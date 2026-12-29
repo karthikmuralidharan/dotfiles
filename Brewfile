@@ -126,6 +126,8 @@ brew "kubernetes-cli"
 brew "kustomize"
 # Library for handling OpenGL function pointer management
 brew "libepoxy"
+# Polyglot runtime manager (asdf rust clone)
+brew "mise"
 # Simple tool to make locally trusted development certificates
 brew "mkcert"
 # Deep clean and optimize your Mac
@@ -154,7 +156,6 @@ brew "pandoc"
 brew "parquet-cli"
 # Draw UML diagrams
 brew "plantuml"
-brew "plannotator/tap/plannotator-tui"
 # Tool for managing OCI containers and pods
 brew "podman"
 # PDF rendering library (based on the xpdf-3.0 code base)
@@ -251,6 +252,8 @@ brew "gastownhall/beads/bd"
 brew "gleanwork/tap/glean-cli", trusted: true
 # Local inference engine for Apple silicon, built around the model
 brew "incoai/tap/splash", trusted: true
+# Annotate Markdown in the terminal and send the review to your agent
+brew "plannotator/tap/plannotator-tui", trusted: true
 # SDKMAN! the Software Development Kit Manager
 brew "sdkman/tap/sdkman-cli", trusted: true
 # A CLI tool to start Linux KVM or macOS Hypervisor framework virtual machines using the libkrun platform.
