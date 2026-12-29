@@ -24,7 +24,8 @@ mapping. For a task without a ticket, use `"jira": null`.
 
 ## Get one approval
 
-Show the user the issue link, the sub-issues, the epic, and the review findings.
+Show the user the issue link, the sub-issues, the epic, the review findings, and
+the decisions that you made yourself.
 One approval covers all of them. After the user approves in the session, run
 `loop approve --note <summary>`.
 

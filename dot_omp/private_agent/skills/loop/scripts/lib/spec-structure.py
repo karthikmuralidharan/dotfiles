@@ -176,6 +176,8 @@ def verification_plan(criteria_tokens, plan_tokens, scenarios=False):
     checks = []
     covered = set()
     test_changes = set()
+    docs = set()
+    docs_declared = False
     for lines in steps(plan_tokens):
         title = re.sub(CHECKBOX, "", lines[0]).strip()
         runs = []
@@ -201,6 +203,13 @@ def verification_plan(criteria_tokens, plan_tokens, scenarios=False):
                 if not paths or not re.sub(r"`[^`]*`", "", rest).strip(" ,;:-\u2014"):
                     error("plan-checks", f"{title}: Test changes needs paths in backticks and a reason")
                 test_changes.update(paths)
+            elif line.startswith("- **Docs**"):
+                rest = line[len("- **Docs**"):]
+                paths = re.findall(r"`([^`]+)`", rest)
+                if not paths and not re.match(r"[ \t]+None\b[ \t.,:;-]*\w", rest):
+                    error("plan-checks", f"{title}: Docs needs paths in backticks, or None and the reason")
+                docs.update(paths)
+                docs_declared = True
         if covers and not runs:
             error("plan-checks", f"{title}: Covers needs a Run command")
         for command in runs:
@@ -210,7 +219,48 @@ def verification_plan(criteria_tokens, plan_tokens, scenarios=False):
     for criterion in ids:
         if criterion not in covered:
             error("plan-checks", f"{criterion} has no Run command that covers it")
-    return {"criteria": ids, "checks": checks, "testChanges": sorted(test_changes)}
+    return {"criteria": ids, "checks": checks, "testChanges": sorted(test_changes),
+            "docs": sorted(docs), "docsDeclared": docs_declared}
+
+
+def check_decisions(tokens):
+    """Check each recorded decision. Return those that the agent made alone."""
+    entries = [(title, block) for title, blocks in sections(tokens, 4).items() for block in blocks]
+    assumptions = [block for title, block in entries if title == "Assumptions"]
+    entries = [(title, block) for title, block in entries if title != "Assumptions"]
+    if not entries and not re.match(r"No decisions\.[ \t]+\S", prose(tokens)):
+        error("decisions", "record each decision, or write No decisions. and the reason")
+    ids = set()
+    needed = []
+    by_agent = []
+    for title, block in entries:
+        match = re.match(r"(D-[1-9][0-9]*): \S", title)
+        if not match:
+            error("decisions", f"{title} needs an ID and a title, such as D-1: Where to retry")
+        elif match[1] in ids:
+            error("decisions", f"{match[1]} is used more than once")
+        else:
+            ids.add(match[1])
+        notes = prose(block)
+        for label in ("Choice", "Why", "Rejected"):
+            if not re.search(r"^- \*\*" + label + r"\*\*[ \t]+\S", notes, re.M):
+                error("decisions", f"{title} needs a {label} entry")
+        for line in re.findall(r"^- \*\*Depends on\*\*(.*)$", notes, re.M):
+            needed += [(title, item) for item in re.findall(r"D-[1-9][0-9]*", line)]
+        decided = re.search(r"^- \*\*Decided by\*\*[ \t]+(User|Agent)\.?[ \t]*$", notes, re.M)
+        if not decided:
+            error("decisions", f"{title} needs Decided by User or Agent")
+        elif decided[1] == "Agent":
+            by_agent.append(title)
+    for title, item in needed:
+        if item not in ids:
+            error("decisions", f"{title} depends on the unknown decision {item}")
+    for block in assumptions:
+        # An item can continue on indented lines.
+        for item in re.split(r"^- ", prose(block), flags=re.M)[1:]:
+            if not re.search(r"\*\*If wrong\*\*\s+\S", item):
+                error("decisions", f"an assumption needs its effect under If wrong: {item.splitlines()[0]}")
+    return by_agent
 
 
 def check_contracts(tokens, kind):
@@ -322,6 +372,10 @@ if strict:
 
 technical_names = ("Architecture decision", "Data models", "Interfaces", "Folder structure", "Workflows")
 technical = required(sections(top["Technical spec"], 3), technical_names, "spec-sections")
+agent_decisions = []
+if strict:
+    agent_decisions = check_decisions(
+        required(sections(top["Technical spec"], 3), ("Decisions",), "decisions")["Decisions"])
 architecture = prose(technical["Architecture decision"])
 if not architecture:
     error("architecture", "Architecture decision is empty")
@@ -375,5 +429,6 @@ if strict:
     # Read the checks as loop approve and loop verify do: commented-out lines do not count.
     visible = sections(list(markdown(source, ignore_comments=True)), 2)
     if all(len(visible.get(name, [])) == 1 for name in ("Behaviour criteria", "Plan")):
-        verification_plan(visible["Behaviour criteria"][0], visible["Plan"][0])
-print(json.dumps({"findings": findings, "planTitles": plan_titles}))
+        if not verification_plan(visible["Behaviour criteria"][0], visible["Plan"][0])["docsDeclared"]:
+            error("plan-docs", "the plan needs a Docs entry with the live docs to update, or None and the reason")
+print(json.dumps({"findings": findings, "planTitles": plan_titles, "agentDecisions": agent_decisions}))

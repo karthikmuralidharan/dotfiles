@@ -16,9 +16,10 @@ Check at least these points:
 2. The design follows the module layers and conventions of the project.
 3. The design reuses an existing interface when it fits. Each new abstraction has a reason.
 4. A boundary separates policy from infrastructure only when that reduces coupling.
-5. The spec names the relevant alternatives, their trade-offs, and the affected callers.
+5. Each entry under Decisions agrees with the code and has a sound reason. Report an important choice in the design that is not recorded there, and an assumption that the code disproves. Do not reopen a choice marked `User` for preference; report it only if the facts contradict it.
 6. External dependencies, failures, stale data, concurrency, and partial results have explicit behaviour where they apply.
 7. Each criterion has a Run command that would fail if the behaviour breaks. The tests use the real code of this repository.
+8. The spec names the affected callers, and the Docs entries name every live doc that the change makes wrong.
 
 Separate the facts you checked from your assumptions. Skip style and personal preference. An empty list of findings is a good result.
 

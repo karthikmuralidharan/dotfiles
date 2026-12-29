@@ -155,7 +155,7 @@ cmd_design_review() (
 cmd_record_design_review() (
     require_config
     [ "$#" -eq 1 ] && [[ "$1" =~ [^[:space:]] ]] || die "usage: loop record-design-review <agent id>"
-    local request hash out file
+    local request hash out file decisions
     request="$(state_read '.designReview')"
     [ -n "$request" ] || die "run loop design-review first"
     hash="$(jq -r '.hash' <<<"$request")"
@@ -168,6 +168,8 @@ cmd_record_design_review() (
     state_set_json designReview "$(jq -c --arg file "$file" --arg sha "$(git hash-object --no-filters -- "$file")" \
         '. + {file:$file, sha:$sha}' <<<"$request")"
     log "recorded the design review of $hash"
+    decisions="$(python3 "$HERE/lib/spec-structure.py" --require-plan-evidence <"$out/spec.md" | jq -r '.agentDecisions[]')"
+    [ -z "$decisions" ] || log "show the user the decisions that you made yourself:"$'\n'"$decisions"
 )
 
 # approve-product — record that the user reviewed the product page on the
@@ -478,6 +480,17 @@ cmd_prove_fail() (
     log "proved every deliberate break for $head; evidence: $file"
 )
 
+# require_docs BASE HEAD — the change updates each live doc that the plan lists.
+require_docs() {
+    local path missing=""
+    approved_spec_hash >/dev/null
+    while IFS= read -r path; do
+        [ -n "$path" ] || continue
+        ! git diff --quiet "$1" "$2" -- ":(top,literal)$path" || missing+="${missing:+, }$path"
+    done < <(python3 "$HERE/lib/spec-structure.py" --checks <"$(state_read '.approval.specFile')" | jq -r '.docs[]')
+    [ -z "$missing" ] || die "the change did not update the docs that the plan lists: $missing"
+}
+
 # review — run the checks that are missing for HEAD, write the full review
 # request for a fresh subagent, and print its path.
 cmd_review() (
@@ -498,6 +511,7 @@ cmd_review() (
     fi
     git merge-base --is-ancestor "$base" "$head" 2>/dev/null ||
         die "the review base must be an available ancestor of the reviewed commit"
+    require_docs "$base" "$head"
     evidence_at verify "$branch" "$head" "$run" || cmd_verify
     evidence_at breaks "$branch" "$head" "$run" || cmd_prove_fail
     record="$(state_read '.evidence_breaks' '' "$branch")"

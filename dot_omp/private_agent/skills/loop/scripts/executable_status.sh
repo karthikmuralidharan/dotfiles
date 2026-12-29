@@ -42,7 +42,7 @@ next_step() {
         if [ "$product_ok" = false ]; then
             step "run loop draft push, and ask the user to review the product page on the issue; after the approval, run loop approve-product" draft.md
         elif [ "$has_plan" = false ]; then
-            step "write the technical spec and the plan in $spec" technical-spec.md
+            step "settle the technical decisions with the user, then write the technical spec and the plan in $spec" decisions.md
         elif [ "$(jq -r '.hash // empty' <<<"$review")" != "$(git hash-object --no-filters -- "$spec")" ]; then
             step "finish the spec, then run loop design-review" design-review.md
         elif jq -e '.file' <<<"$review" >/dev/null; then
@@ -57,7 +57,7 @@ next_step() {
     elif [ "$issue_drift" -ne 0 ]; then
         step "resolve the DRIFT or UNAVAILABLE lines above before other work" draft.md
     elif ! evidence_at verify "$branch" "$head" "$run"; then
-        step "implement the plan and commit, then run loop verify" verify.md
+        step "implement the plan, update its docs, and commit, then run loop verify" verify.md
     elif ! evidence_at breaks "$branch" "$head" "$run"; then
         step "save a break for each criterion with loop add-break, then run loop prove-fail" breaks.md
     elif ! evidence_at review "$branch" "$head" "$run"; then

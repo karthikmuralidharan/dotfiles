@@ -54,10 +54,9 @@ with the spec, so a check cannot change without a new approval.
 - **Test changes** lists the test files that the change may delete, skip, or
   reduce, and gives the reason. Use it only when the approved behaviour
   requires such a change. The ship gate blocks unlisted test changes.
-
-The analyzer checks the documented headings, contract fields, and basic
-Mermaid structure. Review the diagrams and the meaning of each field before
-approval.
+- **Docs** lists the live docs that the change makes wrong or incomplete. If
+  there are none, write `None` and the reason. The plan needs at least one Docs
+  entry. `loop review` refuses a change that did not update a listed file.
 
 ```markdown
 ## Plan
@@ -67,6 +66,7 @@ approval.
   - **Run** `go test ./report -run TestRetrySameID`
   - **Covers** BC-1
   - **Expected** Both attempts return the same report ID. One report exists.
+  - **Docs** `docs/reports.md`
 ```
 
 ## Self-check before approval

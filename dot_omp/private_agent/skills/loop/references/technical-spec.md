@@ -1,12 +1,13 @@
 # Technical spec: structure and architecture
 
 Write the technical spec only after the user approved the product page. Use
-these five `###` headings in order under `## Technical spec`. Show what exists
+these six `###` headings in order under `## Technical spec`. Show what exists
 today, what will change, and who needs to act on the change.
 
-1. `### Architecture decision`: this file and the [design principles](design-principles.md).
-2. `### Data models` and `### Interfaces`: [contracts](contracts.md).
-3. `### Folder structure` and `### Workflows`: [workflows and plan](plan.md).
+1. `### Decisions`: [settle the decisions](decisions.md) with the user first.
+2. `### Architecture decision`: this file and the [design principles](design-principles.md).
+3. `### Data models` and `### Interfaces`: [contracts](contracts.md).
+4. `### Folder structure` and `### Workflows`: [workflows and plan](plan.md).
 
 Then write the checklist under `## Plan`. `loop design-review` checks the format
 and refuses a spec that does not pass.
@@ -23,8 +24,8 @@ Explain these points where they fit in the walkthrough:
   together. Cite the affected callers and say what changes for them.
 - What must remain true, which part enforces each rule, and where input is
   checked. Describe relevant failures and their effects.
-- Why the approach fits the existing code. Name alternatives considered, why
-  they were not chosen, and the costs of the chosen approach.
+- Why the approach fits the existing code, and what it costs. Refer to a
+  decision by its ID, such as D-1. Do not repeat its alternatives here.
 
 For example, an export design could use headings such as these:
 

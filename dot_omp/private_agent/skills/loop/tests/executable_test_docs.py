@@ -52,7 +52,8 @@ for path in references:
 script = (skill/'scripts/loop').read_text()
 commands = set(re.findall(r'^    ([a-z][a-z-]*)\) +(?:cmd_|exec|state_file)', script, re.M))
 documents = '\n'.join(path.read_text() for path in (entry, *references))
-used = set(re.findall(r'(?:`|^|\n)loop ([a-z][a-z-]*)', documents))
+blocks = '\n'.join(re.findall(r'^```.*?^```', documents, re.M | re.S))
+used = set(re.findall(r'`loop ([a-z][a-z-]*)', documents) + re.findall(r'^loop ([a-z][a-z-]*)', blocks, re.M))
 failures += [f'a document names an unknown command: loop {name}' for name in sorted(used - commands)]
 failures += [f'no document names the command: loop {name}' for name in sorted(commands - used)]
 

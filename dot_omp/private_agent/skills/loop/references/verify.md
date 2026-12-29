@@ -4,7 +4,11 @@
    baseline before you change code.
 2. Implement the approved plan. Check each plan item against its expected
    result.
-3. Commit, then run `loop verify`.
+3. Update each file listed under **Docs** in the plan, and any other live doc
+   that is now wrong. Describe only how the system works now. Leave out history,
+   plans, and decisions, because the GitHub issue holds them. Delete text that is
+   no longer true.
+4. Commit, then run `loop verify`.
 
 `loop verify` runs each **Run** command of the approved plan from the worktree
 root. The worktree must be clean, and a check must not change it. Each new run

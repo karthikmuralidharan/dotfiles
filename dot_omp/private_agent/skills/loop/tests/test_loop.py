@@ -270,12 +270,19 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
                      'test -z "$LOOP_TEST_FLAKE" || test -e "$LOOP_TEST_FLAKE" || { touch "$LOOP_TEST_FLAKE"; exit 1; }; '
                      'test -z "$LOOP_TEST_DIRTY" || touch dirty.txt; test -z "$LOOP_TEST_FAIL" && '
                      'grep -q enabled feature.txt && echo PASS-BC1 || { echo FAIL-BC1; exit 1; }')
-    def design_spec(description):
+    def design_spec(description, docs='None, because no doc describes the report.'):
         return (f'## Product spec\n{description}\n'
                 '### Functional requirements\n- Return a report.\n'
                 '### Non-functional requirements\n- A failed request creates no file.\n'
                 '## Behaviour criteria\n- [ ] BC-1: Given a request, when it succeeds, then return a report.\n'
-                '## Technical spec\n### Architecture decision\n'
+                '## Technical spec\n### Decisions\n#### D-1: Where to retry\n'
+                '- **Choice** The exporter retries.\n- **Why** It owns the file.\n'
+                '- **Rejected** A retry in each caller, because it can save twice.\n- **Decided by** Agent\n'
+                '#### D-2: When to retry\n'
+                '- **Choice** After a timeout.\n- **Why** Other errors are final.\n'
+                '- **Rejected** After each error, because it hides defects.\n- **Depends on** D-1\n- **Decided by** User\n'
+                '#### Assumptions\n- The store rejects a duplicate ID.\n  **If wrong** a retry saves two reports.\n'
+                '### Architecture decision\n'
                 'The exporter owns the report. For example, it writes a CSV file.\n'
                 '### Data models\nNo changes.\n### Interfaces\nNo changes.\n'
                 '### Folder structure\n```text\nfeature.txt MOD\n```\n'
@@ -284,7 +291,8 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
                 '  - **Verify** Run the check.\n'
                 f'  - **Run** `{check_command}`\n'
                 '  - **Covers** BC-1\n'
-                '  - **Expected** The check passes.\n')
+                '  - **Expected** The check passes.\n'
+                f'  - **Docs** {docs}\n')
     def configure(work):
         folder = work/'.loop'
         folder.mkdir()
@@ -393,6 +401,10 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     assert 'does not show this version of the product page' in loop('approve-product',ok=False).stderr
     spec_file.write_text(full_spec)
     loop('approve-product','--note','Good page')
+    spec_file.write_text(product_part)
+    status = loop('where').stdout
+    assert 'next: settle the technical decisions' in status and status.strip().endswith('/decisions.md')
+    spec_file.write_text(full_spec)
     loop(*draft,ok=False,mode='lose-comment')
     loop(*draft)
     comment, = plan_comments()
@@ -438,6 +450,19 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
                               (saved_spec.replace('  - **Covers** BC-1\n', ''), 'no Run command that covers it'),
                               (saved_spec.split('## Plan')[0], 'one Plan heading'),
                               (saved_spec.replace('### Workflows', '### Flows'), 'expected one Workflows heading'),
+                              (saved_spec.replace('### Decisions', '### Choices'), 'expected one Decisions heading'),
+                              (saved_spec.replace('#### D-1: ', '#### '), 'needs an ID and a title'),
+                              (saved_spec.replace('#### D-2: ', '#### D-1: '), 'D-1 is used more than once'),
+                              (saved_spec.replace('- **Why** It owns the file.\n', '- **Why**\n'), 'needs a Why entry'),
+                              (saved_spec.replace('**Decided by** User', '**Decided by** Open'),
+                               'needs Decided by User or Agent'),
+                              (saved_spec.replace('**Depends on** D-1', '**Depends on** D-7'), 'unknown decision D-7'),
+                              (saved_spec.replace('  **If wrong** a retry saves two reports.\n', ''),
+                               'needs its effect under If wrong'),
+                              (saved_spec.replace('  - **Docs** None, because no doc describes the report.\n', ''),
+                               'the plan needs a Docs entry'),
+                              (saved_spec.replace('**Docs** None, because no doc describes the report.', '**Docs** None.'),
+                               'or None and the reason'),
                               (saved_spec.replace('The approved report spec.', 'Another product.'),
                                'has not reviewed this version of the product page')):
         spec_path.write_text(bad_plan)
@@ -479,6 +504,8 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     loop('allow-retry','--note','One more design round')
     assert 'round 1 of 3' in loop('design-review').stderr
     spec_path.write_text(saved_spec)
+    result = review_design(repo)
+    assert 'decisions that you made yourself:\nD-1: Where to retry' in result and 'D-2' not in result, result
     approve(repo)
     status = loop('where').stdout
     assert 'design review rounds' not in status and 'next: run loop publish' in status
@@ -1036,7 +1063,7 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     assert (repo/'.loop/adopted.md').read_bytes() == b'Existing\ncontent\n'
     config_path.write_text(json.dumps(optional))
     scope_file.write_text('{"jira":null,"subissues":["Use existing"]}')
-    spec_file.write_bytes(design_spec('Approved replacement spec.').replace('\n','\r\n').encode())
+    spec_file.write_bytes(design_spec('Approved replacement spec.','`docs/report.md`').replace('\n','\r\n').encode())
     tickets = event_count('jira-create')
     approve(repo,'Adopt report')
     data = load()
@@ -1063,6 +1090,10 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     assert pull['title'] == 'feat: adopt the report' and pull['body'].endswith('\nCloses #500\n')
     # One command runs the missing checks and finds the merge base of the bound PR.
     shutil.rmtree(nested)
+    assert 'did not update the docs that the plan lists: docs/report.md' in loop('review',ok=False).stderr
+    (repo/'docs').mkdir()
+    (repo/'docs/report.md').write_text('The exporter retries after a timeout.\n')
+    commit('docs','docs/report.md')
     request = Path(loop('review').stdout.strip())
     assert '+++ b/feature.txt' in (request.parent/'change.diff').read_text()
     assert 'next: run loop review' in loop('where').stdout
@@ -1084,6 +1115,8 @@ Operators need to export their reports.
 - [ ] BC-1: Given an empty report, when the operator exports it,
   then the app shows an error and creates no file.
 ## Technical spec
+### Decisions
+No decisions. The route reuses the existing exporter.
 ### Architecture decision
 | Seam added | Report export service |
 | Composes by | The exporter wraps the existing file store |
@@ -1112,11 +1145,13 @@ sequenceDiagram
   - **Run** `go test ./export`
   - **Covers** BC-1
   - **Expected** Empty reports create no file.
+  - **Docs** `docs/export.md`
 """
     draft.write_text(template)
     analyze = ('analyze','--body-file',str(draft),'--require-plan-evidence','--json')
     assert not json.loads(loop(*analyze).stdout)['findings']
     for broken, message in ((template.replace('BC-1: Given', 'Given'), 'needs an ID'),
+                            (template.replace(' The route reuses the existing exporter.', ''), 'No decisions. and the reason'),
                             (template.replace('**Covers** BC-1', '**Covers** BC-9'), 'unknown criterion BC-9'),
                             (template.replace('  - **Run** `go test ./export`\n', ''), 'Covers needs a Run command'),
                             (template.replace('`go test ./export`', 'go test ./export'), 'in backticks'),

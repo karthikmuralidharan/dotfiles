@@ -16,7 +16,8 @@ Check these points:
 2. The change stays inside the approved scope and technical design.
 3. Failure handling, concurrency, data integrity, input checks, and compatibility are correct where they apply.
 4. The tests exercise the real behaviour. Report weakened, skipped, or removed tests, and assertions that cannot fail.
-5. Each deliberate break disables the behaviour of the criterion it covers, and not unrelated code. Report a break that any weak test would catch, such as one that only stops the build.
+5. The live docs describe the code as it is now. Report a statement that the change made false, and history or decisions copied from the plan.
+6. Each deliberate break disables the behaviour of the criterion it covers, and not unrelated code. Report a break that any weak test would catch, such as one that only stops the build.
 
 Report only gaps that affect correctness, safety, or the approved requirements. Skip style, naming, and personal preference. An empty list of findings is a good result.
 
