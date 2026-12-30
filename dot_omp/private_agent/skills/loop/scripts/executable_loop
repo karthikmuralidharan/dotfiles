@@ -89,6 +89,18 @@ cmd_setup() {
         log "added .loop/ to .gitignore"
     fi
 
+    # The verification harness is committed, so every worktree and teammate shares it.
+    local harness="$root/verification-harness.json" unit=""
+    if [ ! -e "$harness" ]; then
+        read -r -p "Command that runs the unit tests (blank to skip): " unit || true
+        if [ -n "$unit" ]; then
+            jq -n --arg run "$unit" '{suites:{unit:{run:$run}}}' > "$harness"
+            log "wrote $harness; add the other suites, then commit it"
+        else
+            warn "no verification harness; add verification-harness.json before loop verify"
+        fi
+    fi
+
     log "setup complete. Next: loop start"
 }
 
@@ -121,6 +133,7 @@ check_spec() {
     result="$(python3 "$parser" --require-plan-evidence <"$1")"
     jq -e '.findings == []' <<<"$result" >/dev/null ||
         die "spec format: $(jq -r '[.findings[].message] | join("; ")' <<<"$result")"
+    python3 "$LOOP_VERIFY" suites --spec "$1" || die "the plan names a suite that the verification harness does not have"
 }
 
 # design-review — check the spec, count the round, and write the full review
@@ -386,7 +399,7 @@ cmd_verify() (
     # A newer run replaces older results, so a failure cannot hide behind an earlier pass.
     state_set_json evidence_verify null "$branch"
     state_set_json evidence_breaks null "$branch"
-    file="$(python3 "$HERE/lib/verify.py" run --spec "$snapshot_dir/spec" --spec-hash "$spec_hash" --out "$out" --config "$_cfg")" || file=""
+    file="$(python3 "$HERE/lib/verify.py" run --spec "$snapshot_dir/spec" --spec-hash "$spec_hash" --out "$out")" || file=""
     if [ -f "$out/verify.json" ]; then
         # Count each failed check against this commit. A pass clears its count.
         state_set_json failures "$(jq -c --arg head "$head" --slurpfile record "$out/verify.json" '
@@ -469,7 +482,7 @@ cmd_prove_fail() (
     out="$LOOP_DIR/evidence/$head/$(date -u +%Y%m%dT%H%M%SZ)-$$-prove-fail"
     state_set_json evidence_breaks null "$branch"
     file="$(python3 "$HERE/lib/verify.py" prove-fail --spec "$snapshot_dir/spec" --spec-hash "$spec_hash" \
-        --verify "$verify_file" --verify-sha "$verify_sha" --breaks "$LOOP_DIR/breaks" --out "$out" --config "$_cfg")" ||
+        --verify "$verify_file" --verify-sha "$verify_sha" --breaks "$LOOP_DIR/breaks" --out "$out")" ||
         die "prove-fail did not pass; evidence is in $out"
     hash="$(git hash-object --no-filters -- "$file")"
     [ "$head" = "$(git rev-parse HEAD)" ] && [ "$(approved_spec_hash "$branch")" = "$spec_hash" ] &&
@@ -512,6 +525,8 @@ cmd_review() (
     git merge-base --is-ancestor "$base" "$head" 2>/dev/null ||
         die "the review base must be an available ancestor of the reviewed commit"
     require_docs "$base" "$head"
+    python3 "$LOOP_VERIFY" tests --base "$base" --head "$head" --spec "$(state_read '.approval.specFile')" ||
+        die "the tests do not match the approved plan"
     evidence_at verify "$branch" "$head" "$run" || cmd_verify
     evidence_at breaks "$branch" "$head" "$run" || cmd_prove_fail
     record="$(state_read '.evidence_breaks' '' "$branch")"

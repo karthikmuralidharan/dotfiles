@@ -27,9 +27,9 @@ To resume, start at step 3. Then read the saved spec and the live issue.
 | Stage | References |
 | --- | --- |
 | Product page | [product spec](references/product-spec.md), [draft](references/draft.md) |
-| Technical spec | [decisions](references/decisions.md), [structure](references/technical-spec.md), [principles](references/design-principles.md), [contracts](references/contracts.md), [plan](references/plan.md) |
+| Technical spec | [decisions](references/decisions.md), [structure](references/technical-spec.md), [principles](references/design-principles.md), [contracts](references/contracts.md), [plan](references/plan.md), [verification](references/verification.md) |
 | Design review and approval | [design review](references/design-review.md), [approve and publish](references/approve.md) |
-| Implementation | [integration testing](references/integration-testing.md), [verify](references/verify.md), [breaks](references/breaks.md) |
+| Implementation | [writing tests](references/writing-tests.md), [implement](references/implement.md), [breaks](references/breaks.md) |
 | Code review | [code review](references/code-review.md) |
 | Pull request | [PR and ship gate](references/pr.md) |
 

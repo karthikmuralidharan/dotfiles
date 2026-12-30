@@ -37,34 +37,30 @@ or rolling it back and how to restore service.
 
 ## Implementation plan
 
-Put the work checklist in `## Plan` in the shared draft. Order the items so
-each one ends in a state you can verify. Under each item, give a command or
-observation under **Verify** and an expected result under **Expected**.
-Verify the result before you proceed to the next item.
+Put the work checklist in `## Plan`. Order the items so each one ends in a state
+you can check. Say how under **Verify**, and what you expect under **Expected**.
+The approval covers these checks, so a changed check needs a new approval.
 
-The plan also declares the checks that `loop verify` runs. The approval pins them
-with the spec, so a check cannot change without a new approval.
-
-- **Run** gives one shell command in backticks. The command runs from the
-  repository root and must exit with 0 when the behaviour works. Prefer a
-  narrow command that names the test, such as `go test ./report -run
-  TestRetrySameID`. An item can have more than one Run command.
-- **Covers** names the behaviour criteria that the item's Run commands
-  verify. Every criterion needs at least one Run command that covers it.
-- **Test changes** lists the test files that the change may delete, skip, or
-  reduce, and gives the reason. Use it only when the approved behaviour
-  requires such a change. The ship gate blocks unlisted test changes.
-- **Docs** lists the live docs that the change makes wrong or incomplete. If
-  there are none, write `None` and the reason. The plan needs at least one Docs
-  entry. `loop review` refuses a change that did not update a listed file.
+- **Run**: one command in backticks, run from the repository root. Prefer one
+  that runs only the named test. An item can have several.
+- **Covers**: the criteria that the Run commands check. Cover every criterion.
+- **Suite**: [the suite that fits](verification.md#pick-the-suite).
+- **Test**: [the test names](writing-tests.md#name-the-test) in backticks. If no
+  automated test can check it, write `None` and the reason.
+- **Test changes**: test files that the change may delete, skip, reduce, or add
+  a sleep to, and the reason.
+- **Docs**: live docs that the change makes wrong. If there are none, write
+  `None` and the reason.
 
 ```markdown
 ## Plan
 
 - [ ] Add a retry test for report creation.
   - **Verify** Run the report integration test and count the saved reports.
-  - **Run** `go test ./report -run TestRetrySameID`
+  - **Run** `make test-integration TEST=TestRetryReturnsTheSameReport`
   - **Covers** BC-1
+  - **Suite** integration
+  - **Test** `TestRetryReturnsTheSameReport`
   - **Expected** Both attempts return the same report ID. One report exists.
   - **Docs** `docs/reports.md`
 ```

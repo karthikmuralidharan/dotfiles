@@ -15,7 +15,7 @@
 - **Measure the impact.** Cite repository code or reference searches for the
   caller count. Identify unverified external consumers before approval.
 - **Verify the public behavior.** Use the production entry point and real
-  in-repo collaborators. Follow the [integration verification](integration-testing.md) guidance.
+  in-repo collaborators. Follow [writing tests](writing-tests.md).
 
 Use these mechanisms when they fit the boundary.
 

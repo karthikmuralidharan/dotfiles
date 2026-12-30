@@ -15,9 +15,18 @@ Check these points:
 1. The code does what the product spec and each behaviour criterion say.
 2. The change stays inside the approved scope and technical design.
 3. Failure handling, concurrency, data integrity, input checks, and compatibility are correct where they apply.
-4. The tests exercise the real behaviour. Report weakened, skipped, or removed tests, and assertions that cannot fail.
+4. The tests exercise the real behaviour. Report weakened, skipped, or removed tests, and assertions that cannot fail. Check the points under "Tests" below.
 5. The live docs describe the code as it is now. Report a statement that the change made false, and history or decisions copied from the plan.
 6. Each deliberate break disables the behaviour of the criterion it covers, and not unrelated code. Report a break that any weak test would catch, such as one that only stops the build.
+
+Tests:
+
+- The plan names a test for each criterion. Its name says what happens and when, and its assertions match the criterion.
+- The suite fits the criterion. Tests outside the unit suite use the public interface.
+- A resilience test shows normal traffic, the fault reached, other traffic still working, and recovery.
+- A concurrency test proves that the requests overlapped.
+- No test fails only because the machine is slow. Report an upper time limit, unless the limit is the requirement.
+- A stub server has a reason in the plan.
 
 Report only gaps that affect correctness, safety, or the approved requirements. Skip style, naming, and personal preference. An empty list of findings is a good result.
 

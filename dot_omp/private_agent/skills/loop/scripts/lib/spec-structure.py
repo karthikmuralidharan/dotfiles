@@ -182,6 +182,9 @@ def verification_plan(criteria_tokens, plan_tokens, scenarios=False):
         title = re.sub(CHECKBOX, "", lines[0]).strip()
         runs = []
         covers = []
+        suite = ""
+        tests = []
+        tests_declared = False
         for line in item_details(lines):
             if line.startswith("- **Run**"):
                 run = re.match(r"- \*\*Run\*\*\s+(`+)\s*(\S.*?)\s*\1\s*$", line)
@@ -197,6 +200,19 @@ def verification_plan(criteria_tokens, plan_tokens, scenarios=False):
                     if criterion not in ids:
                         error("plan-checks", f"{title}: Covers names unknown criterion {criterion}")
                 covers += found
+            elif line.startswith("- **Suite**"):
+                name = re.match(r"- \*\*Suite\*\*\s+(`?)([\w.-]+(?:/[\w.-]+)*)\1\s*$", line)
+                if not name or suite:
+                    error("plan-checks", f"{title}: name one Suite, such as integration")
+                else:
+                    suite = name[2]
+            elif line.startswith("- **Test**"):
+                rest = line[len("- **Test**"):]
+                names = [span[2].strip(" `") for span in re.finditer(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", rest)]
+                if not names and not re.match(r"[ \t]+None\b[ \t.,:;-]*\w", rest):
+                    error("plan-checks", f"{title}: Test needs test names in backticks, or None and the reason")
+                tests += names
+                tests_declared = True
             elif line.startswith("- **Test changes**"):
                 rest = line[len("- **Test changes**"):]
                 paths = re.findall(r"`([^`]+)`", rest)
@@ -212,9 +228,15 @@ def verification_plan(criteria_tokens, plan_tokens, scenarios=False):
                 docs_declared = True
         if covers and not runs:
             error("plan-checks", f"{title}: Covers needs a Run command")
+        if covers and not suite:
+            error("plan-checks", f"{title}: Covers needs a Suite, such as integration")
+        if covers and not tests_declared:
+            error("plan-checks", f"{title}: Covers needs a Test, or None and the reason")
+        if tests and not suite:
+            error("plan-checks", f"{title}: Test needs a Suite")
         for command in runs:
             checks.append({"id": f"C{len(checks) + 1}", "item": title, "command": command,
-                           "covers": list(dict.fromkeys(covers))})
+                           "covers": list(dict.fromkeys(covers)), "suite": suite, "tests": tests})
             covered.update(covers)
     for criterion in ids:
         if criterion not in covered:

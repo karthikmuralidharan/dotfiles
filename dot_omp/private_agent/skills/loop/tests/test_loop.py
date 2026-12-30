@@ -292,6 +292,8 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
                 '  - **Verify** Run the check.\n'
                 f'  - **Run** `{check_command}`\n'
                 '  - **Covers** BC-1\n'
+                '  - **Suite** integration\n'
+                '  - **Test** `export returns a report`\n'
                 '  - **Expected** The check passes.\n'
                 f'  - **Docs** {docs}\n')
     def configure(work):
@@ -326,7 +328,12 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
         return run('git','rev-parse','HEAD',working=working).stdout.strip()
     run('git','init','-q','-b','draft/export')
     (repo/'.gitignore').write_text('.loop/\n')
-    base = commit('base','.gitignore')
+    harness = {'suites':{'unit':{'run':'true'},'integration':{'path':'tests/integration','run':'true'}}}
+    harness_path = repo/'verification-harness.json'
+    harness_path.write_text(json.dumps(harness))
+    (repo/'tests/integration').mkdir(parents=True)
+    (repo/'tests/integration/export.sh').write_text('# export returns a report\n')
+    base = commit('base','.gitignore','verification-harness.json','tests')
     (repo/'feature.txt').write_text('enabled\n')
     head = commit('feature','feature.txt')
     configure(repo)
@@ -450,6 +457,12 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
                               (saved_spec.replace('when it succeeds, ', ''), 'needs Given, When, and Then'),
                               (saved_spec.replace('  - **Covers** BC-1\n', ''), 'no Run command that covers it'),
                               (saved_spec.split('## Plan')[0], 'one Plan heading'),
+                              (saved_spec.replace('  - **Suite** integration\n', ''), 'Covers needs a Suite'),
+                              (saved_spec.replace('**Suite** integration', '**Suite** smoke'),
+                               'suite smoke is not in verification-harness.json'),
+                              (saved_spec.replace('  - **Test** `export returns a report`\n', ''), 'Covers needs a Test'),
+                              (saved_spec.replace('**Test** `export returns a report`', '**Test** None.'),
+                               'or None and the reason'),
                               (saved_spec.replace('### Workflows', '### Flows'), 'expected one Workflows heading'),
                               (saved_spec.replace('### Decisions', '### Choices'), 'expected one Decisions heading'),
                               (saved_spec.replace('#### D-1: ', '#### '), 'needs an ID and a title'),
@@ -690,16 +703,19 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     loop('verify')
     assert 'checks failed: C1' in loop('verify',ok=False,selected=dict(env, LOOP_TEST_FAIL='1')).stderr
     assert 'run loop verify' in loop('ship-gate','--no-ci',ok=False).stderr
-    config = json.loads(config_path.read_text())
-    config_path.write_text(json.dumps({**config, 'verify':{'timeoutSeconds':1}}))
+    def use_harness(**changes):
+        run('git','reset','-q','--hard',head)
+        harness_path.write_text(json.dumps({**harness, **changes}))
+        return commit('harness','verification-harness.json')
+    slow = use_harness(timeoutSeconds=1)
     result = loop('verify',ok=False,selected=dict(env, LOOP_TEST_SLOW='1')).stderr
     assert 'C1 TIMEOUT' in result and 'checks failed: C1' in result, result
-    config_path.write_text(json.dumps(config))
+    run('git','reset','-q','--hard',head)
     def recorded_state():
         return json.loads(state.read_text())
     def evidence(kind):
         return json.loads(Path(recorded_state()[f'evidence_{kind}']['file']).read_text())
-    assert recorded_state()['failures'] == {'C1':[head]}
+    assert recorded_state()['failures'] == {'C1':sorted([head, slow])}
     assert 'C1 FLAKY' in loop('verify',selected=dict(env, LOOP_TEST_FLAKE=str(root/'flake'))).stderr
     assert evidence('verify')['checks'][0]['flaky'] is True and recorded_state()['failures'] == {}
     loop('verify')
@@ -794,9 +810,8 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     print('PASS prove-fail runs each break in a disposable worktree and needs the named failure')
 
     up, pid = root/'app.up', root/'app.pid'
-    def use_harness(launch):
-        harness = {'launch':launch, 'doctor':f'test -e {up}', 'cleanup':f'rm -f {up}', 'readySeconds':5}
-        config_path.write_text(json.dumps({**config, 'verify':{'harness':harness}}))
+    def use_app(launch):
+        return use_harness(app={'launch':launch, 'doctor':f'test -e {up}', 'cleanup':f'rm -f {up}', 'readySeconds':5})
     def assert_app_stopped():
         assert not up.exists()
         try:
@@ -804,7 +819,7 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
         except ProcessLookupError:
             return
         raise AssertionError('the app is still running')
-    use_harness(f'echo $$ > {pid}; touch {up}; exec sleep 60')
+    use_app(f'echo $$ > {pid}; touch {up}; exec sleep 60')
     up.touch()
     assert 'already running' in loop('verify',ok=False).stderr
     assert up.exists(), 'loop must not clean up an instance that it did not start'
@@ -814,18 +829,32 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
         assert_app_stopped()
     loop('verify',ok=False,selected=failing)
     assert_app_stopped()
-    use_harness('exit 3')
+    crashed = use_app('exit 3')
     assert 'launch command failed with exit code 3' in loop('verify',ok=False).stderr
-    use_harness('sleep 60')
+    stuck = use_app('sleep 60')
     assert 'not ready after 5 seconds' in loop('verify',ok=False).stderr
-    assert recorded_state()['failures']['harness'] == [head]
-    config_path.write_text(json.dumps(config))
+    assert recorded_state()['failures']['harness'] == sorted([crashed, stuck])
+    loop('allow-retry','--note','The app is fixed')
+    use_harness(suites={'integration':{'path':'tests/integration','run':'true','needs':'exit 1'}})
+    assert 'BLOCKED: suite integration needs `exit 1` to pass' in loop('verify',ok=False).stderr
+    use_harness(suites={'unit':{'run':'true'}})
+    assert 'suite integration is not in verification-harness.json' in loop('verify',ok=False).stderr
+    run('git','reset','-q','--hard',head)
     loop('verify')
     assert recorded_state()['evidence_breaks'] is None
     loop('review','--base',head)
     assert evidence('breaks')['status'] == 'pass'
     loop('prove-fail')
     assert_untouched()
+    sample = repo/'tests/integration/export.sh'
+    sample.write_text('# export returns a report quickly\n# exports return a report\n')
+    commit('rename the test','tests')
+    assert 'export returns a report is not in' not in loop('review','--base',head).stderr
+    sample.write_text('# another test\n')
+    (repo/'tests/elsewhere.sh').write_text('# export returns a report\n')
+    commit('move the test','tests')
+    assert 'export returns a report is not in the integration suite' in loop('review','--base',head,ok=False).stderr
+    run('git','reset','-q','--hard',head)
     print('PASS the harness starts a fresh app for the checks and always stops it')
 
     clean_report = {'inspected':True,'summary':'No defects found.','findings':[]}
@@ -919,6 +948,7 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     assert '[`integration`](https://ci.example.invalid/runs/1)' in load()['comments']['8'][0]['body']
     assert 'next: report that the PR is ready' in loop('where').stdout
     assert 'set ci.requiredChecks' in loop('ship-gate',ok=False).stderr
+    config = json.loads(config_path.read_text())
     config_path.write_text(json.dumps({**config, 'ci':{'requiredChecks':['integration']}}))
     loop('ship-gate')
     assert recorded_state()['shipPass']['requiredChecks'] == ['integration']
@@ -1006,7 +1036,9 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     run('git','init','-q',working=guard_repo)
     guarded = {'app.go':'package app\n',
                'app_test.go':'package app\nfunc TestA(t *testing.T) {}\nfunc TestB(t *testing.T) {}\n',
-               'old_test.go':'package app\n', 'deploy/policy.rego':'allow = true\n'}
+               'old_test.go':'package app\n', 'deploy/policy.rego':'allow = true\n',
+               'verification-harness.json':'{"suites":{"integration":{"path":"test","run":"true"}},'
+                                           '"protectedPaths":["deploy/**"]}'}
     for name, text in guarded.items():
         (guard_repo/name).write_text(text)
     guard_base = commit('base', *guarded, working=guard_repo)
@@ -1015,20 +1047,75 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     (guard_repo/'deploy/policy.rego').write_text('allow = false\n')
     guard_head = commit('change', 'app_test.go', 'old_test.go', 'deploy/policy.rego', working=guard_repo)
     guard_spec = root/'guard-spec.md'
-    guard_config = root/'guard-config.json'
+    def helper(command, *args, ok=True, working=guard_repo):
+        return run(sys.executable, str(entry.parent/'lib/verify.py'), command, '--spec', str(guard_spec),
+                   *args, working=working, ok=ok).stderr
     def guard(ok):
-        return run(sys.executable, str(entry.parent/'lib/verify.py'), 'guard', '--base', guard_base,
-                   '--head', guard_head, '--spec', str(guard_spec), '--config', str(guard_config),
-                   working=guard_repo, ok=ok).stderr
+        return helper('guard', '--base', guard_base, '--head', guard_head, ok=ok)
     guard_spec.write_text(design_spec('Guard.'))
-    guard_config.write_text('{"verify":{"protectedPaths":["deploy/**"]}}')
     result = guard(False)
     assert 'verification infrastructure changed: deploy/policy.rego' in result, result
     assert 'app_test.go removes 1 test definition(s)' in result and 'old_test.go deletes a test file' in result
-    guard_config.write_text('{}')
+    run('git','checkout',guard_base,'--','deploy/policy.rego',working=guard_repo)
+    guard_head = commit('restore the policy', 'deploy/policy.rego', working=guard_repo)
     guard_spec.write_text(design_spec('Guard.') + '  - **Test changes** `app_test.go`, `old_test.go` The old checks moved.\n')
     assert 'declared test change: old_test.go' in guard(True)
+    (guard_repo/'verification-harness.json').write_text('{"suites":{}}')
+    guard_head = commit('drop the suites', 'verification-harness.json', working=guard_repo)
+    assert 'infrastructure changed: verification-harness.json' in guard(False)
     print('PASS the guard flags protected paths and lost tests unless the approved plan declares them')
+
+    modules = root/'modules'
+    files = {'billing/verification-harness.json':
+                 '{"suites":{"unit":{"run":"true"},"resilience":{"path":"test/faults","run":"true"}}}',
+             'search/verification-harness.json': '{"suites":{"unit":{"run":"true"}}}',
+             'billing/test/faults/StoreTests.kt': 'fun `store recovers`() {}\n',
+             'billing/src/PriceTests.cs': 'public void Price_IsRounded() {}\n',
+             'search/index_test.py': 'def test_index_is_sorted():\n    pass\n'}
+    for name, text in files.items():
+        (modules/name).parent.mkdir(parents=True, exist_ok=True)
+        (modules/name).write_text(text)
+    run('git','init','-q',working=modules)
+    modules_base = commit('modules', *files, working=modules)
+    def plan_for(suite, test):
+        guard_spec.write_text(design_spec('Modules.').replace('**Suite** integration', f'**Suite** {suite}')
+                              .replace('`export returns a report`', test))
+    def named_tests(ok=True, revision=modules_base):
+        return helper('tests','--base',modules_base,'--head',revision,ok=ok,working=modules)
+    for suite, test in (('billing/resilience','`` `store recovers` ``'), ('billing/unit','`Price_IsRounded`'),
+                        ('search/unit','`test_index_is_sorted`'), ('search/unit','None, because a person checks it')):
+        plan_for(suite, test)
+        named_tests()
+    for suite, test, message in (('billing/unit','`store recovers`','store recovers is not in the billing/unit suite'),
+                                 ('search/unit','`Price_IsRounded`','is not in the search/unit suite'),
+                                 ('search/unit','`test_index`','test_index is not in the search/unit suite'),
+                                 ('unit','`Price_IsRounded`','name the module too, such as billing/unit'),
+                                 ('search/resilience','`x`','suite search/resilience is not in search/verification-harness.json')):
+        plan_for(suite, test)
+        assert message in named_tests(False), message
+    plan_for('search/resilience','`x`')
+    helper('suites',working=modules)
+    plan_for('search/smoke','`x`')
+    assert 'or use unit, contract' in helper('suites',ok=False,working=modules)
+    plan_for('missing/unit','`x`')
+    assert 'missing/verification-harness.json' in helper('suites',ok=False,working=modules)
+    plan_for('search/unit','`test_index_is_sorted`')
+    slow_tests = {'search/wait_test.go':'time.Sleep(time.Second)\n', 'search/test_wait.py':'time.sleep(1)\n',
+                  'search/WaitTests.cs':'await Task.Delay(100);\n', 'search/WaitTest.kt':'Thread.sleep(100)\n',
+                  'search/wait.test.ts':'await new Promise((resolve) => setTimeout(resolve, 100));\n'}
+    fake_clock = {'search/clock_test.go':'synctest.Test(t, func(t *testing.T) {\ntime.Sleep(time.Second)\n})\n'}
+    for name, text in {**slow_tests, **fake_clock}.items():
+        (modules/name).write_text(text)
+    modules_head = commit('sleeps', *slow_tests, *fake_clock, working=modules)
+    result = named_tests(False, modules_head)
+    assert all(f'{name} adds a real sleep' in result for name in slow_tests) and 'clock_test.go' not in result, result
+    for text, message in (('{', 'is not valid JSON'), ('{"suite":{}}', 'can hold only'),
+                          ('{"suites":{"integration":{"run":"true"}}}', 'needs a run command and a path'),
+                          ('{"timeoutSeconds":0}', 'positive whole number'), ('{"app":{"launch":"x"}}', 'launch and doctor')):
+        (modules/'search/verification-harness.json').write_text(text)
+        broken = commit('bad harness','search/verification-harness.json',working=modules)
+        assert message in named_tests(False, broken), message
+    print('PASS each module has its own suites, and a named test must be in its suite')
 
     nested = repo / 'nested'
     nested.mkdir()
@@ -1161,6 +1248,8 @@ sequenceDiagram
   - **Verify** Run the integration test.
   - **Run** `go test ./export`
   - **Covers** BC-1
+  - **Suite** integration
+  - **Test** `TestEmptyReportCreatesNoFile`
   - **Expected** Empty reports create no file.
   - **Docs** `docs/export.md`
 """
@@ -1235,17 +1324,24 @@ store.write("report.csv", data)
     setup_repo = root/'setup-repo'
     setup_repo.mkdir()
     run('git','init','-q',working=setup_repo)
-    setup = subprocess.run([str(entry),'setup'],cwd=setup_repo,env=env,input='org/test\ndevelop\n\nENG\nn\n',
+    setup = subprocess.run([str(entry),'setup'],cwd=setup_repo,env=env,input='org/test\ndevelop\n\nENG\nn\nmake test\n',
                            text=True,capture_output=True,timeout=25)
     assert setup.returncode == 0, setup.stderr
     setup_config = json.loads((setup_repo/'.loop/config.json').read_text())
     assert setup_config['jira'] == {'site':'trusted.example.invalid','project':'ENG','required':False}
     assert setup_config['gh'] == {'repo':'org/test','base':'develop'}
     assert (setup_repo/'.gitignore').read_text().find('.loop/') >= 0
+    created = setup_repo/'verification-harness.json'
+    assert json.loads(created.read_text()) == {'suites':{'unit':{'run':'make test'}}}
     plain = subprocess.run([str(entry),'setup'],cwd=setup_repo,env=env,input='org/test\n\nn\n',
                            text=True,capture_output=True,timeout=25)
     assert plain.returncode == 0, plain.stderr
     assert json.loads((setup_repo/'.loop/config.json').read_text()) == {'gh':{'repo':'org/test','base':'main'}}
+    assert 'make test' in created.read_text(), 'setup must keep an existing harness'
+    created.unlink()
+    bare = subprocess.run([str(entry),'setup'],cwd=setup_repo,env=env,input='org/test\n\nn\n',
+                          text=True,capture_output=True,timeout=25)
+    assert bare.returncode == 0 and 'no verification harness' in bare.stderr and not created.exists()
     rejected_repo = root/'rejected-setup'
     rejected_repo.mkdir()
     run('git','init','-q',working=rejected_repo)

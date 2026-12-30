@@ -1,0 +1,73 @@
+# Write the tests
+
+First pick the suite in the [verification harness](verification.md).
+
+## Before you change code
+
+Run the tests that cover the behaviour. Note the command, the commit, the
+result, and any test that already fails. If nothing covers it, add a test first.
+
+## Name the test
+
+Say what happens and when. Someone should understand a failure without opening
+the test. Use the words of the behaviour criterion.
+
+| Language | "A retry returns the same report" |
+| --- | --- |
+| Go | `TestRetryReturnsTheSameReport` |
+| Kotlin | `retry returns the same report` |
+| C# | `Retry_ReturnsTheSameReport` |
+| Python | `test_retry_returns_the_same_report` |
+| TypeScript | `it("returns the same report on retry")` |
+
+Don't use names such as `TestReport2` or `testHappyPath`. Don't put `BC-1` in
+the name, because every issue has a BC-1. The plan links the test to it.
+
+## Pick the tool
+
+Run our own code for real. Fake only what we don't run. You can combine tools:
+to test a slow API, put Toxiproxy in front of WireMock.
+
+| You need | Use |
+| --- | --- |
+| A database, queue, or cache | The real one, in Testcontainers |
+| A third-party HTTP API | WireMock |
+| A gRPC service, from Java or Kotlin | grpcMock |
+| A gRPC service, from another language | The WireMock gRPC image in the `solarwinds-cloud/protocommon` repo, under `mocks/` |
+| A slow, dropped, or cut connection | Toxiproxy |
+| An error reply | WireMock or grpcMock |
+| None of these can do it | A small stub server. Give the reason in the plan |
+
+- Pin every image version.
+- Copy fake replies from the API's schema, docs, or recorded traffic.
+- Leave working stub servers alone. Replace one when you change its tests.
+- A fake can't prove that the live service works. Say so in the PR.
+- Never send test traffic to production.
+
+## Write the test
+
+- Call the public API. Check what the caller gets: the reply, the error, the
+  saved data, or the call that went out.
+- Ask: if the behaviour breaks, does this fail? If I only refactor, does it
+  still pass?
+- Don't sleep to wait for something. Wait for the event. For timers, use a fake
+  clock.
+- Don't fail a test for being slow. CI machines are slow. Set an upper limit
+  only when the limit is the requirement.
+- If Docker or another dependency is missing, fail. Don't skip.
+- Give each test its own data, and clean up after it.
+
+## Test a failure
+
+1. Show that it works.
+2. Break it, and check that the test reached the fault.
+3. Check that other traffic still works.
+4. Fix it, and show that it recovers.
+
+If a write can stop halfway, run it again from there. Check that nothing is
+saved twice.
+
+## Test overlap
+
+Hold every request open until all of them have arrived, then release them. If
+they never overlap, the test must fail. Check each reply and the final data.

@@ -16,6 +16,10 @@ Setup writes `.loop/config.json` and adds `.loop/` to `.gitignore`. The file
 holds no secrets. Copy it when you create another worktree, but never copy the
 state. `loop config` prints the resolved values.
 
+Setup also asks for the unit test command, and writes a first
+`verification-harness.json`. Complete it with the
+[verification harness](verification.md) guide, and commit it.
+
 Edit these settings by hand. An older configuration can lack `gh.base`, which
 `loop review` and `loop open-pr` need. The others are optional.
 
@@ -23,10 +27,6 @@ Edit these settings by hand. An older configuration can lack `gh.base`, which
 | --- | --- |
 | `gh.base` | The branch that PRs target |
 | `ci.requiredChecks` | Exact names of the required CI jobs, or `[]` without CI |
-| `verify.timeoutSeconds` | Time limit for each check; the default is 1800 |
-| `verify.setup` | Command that installs dependencies in a disposable worktree |
-| `verify.harness` | [The app that the checks need](verify.md#start-the-app-for-the-checks) |
-| `verify.protectedPaths` | [More paths that only a human may merge](pr.md#what-the-gate-blocks) |
 | `jira` | [The Jira mapping](jira.md#map-github-to-jira) |
 
 ## Start and resume

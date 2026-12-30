@@ -20,7 +20,7 @@ next_step() {
     local head spec parts product_ok=false has_plan=false review
     head="$(git rev-parse "refs/heads/$branch")"
     if [ -n "$spent" ]; then
-        step "stop changing code; report the failures to the user and wait for a decision" verify.md
+        step "stop changing code; report the failures to the user and wait for a decision" implement.md
     elif [ -n "$live_pr" ] && [ "$(jq -r '.state' <<<"$live_pr")" = MERGED ]; then
         if [ "$(jq -r '.mode' <<<"$binding")" = partial ]; then
             step "the PR is merged and the issue is still open; if the plan is complete, ask the user to close the issue, then run loop sync jira" pr.md
@@ -57,7 +57,7 @@ next_step() {
     elif [ "$issue_drift" -ne 0 ]; then
         step "resolve the DRIFT or UNAVAILABLE lines above before other work" draft.md
     elif ! evidence_at verify "$branch" "$head" "$run"; then
-        step "implement the plan, update its docs, and commit, then run loop verify" verify.md
+        step "implement the plan, update its docs, and commit, then run loop verify" implement.md
     elif ! evidence_at breaks "$branch" "$head" "$run"; then
         step "save a break for each criterion with loop add-break, then run loop prove-fail" breaks.md
     elif ! evidence_at review "$branch" "$head" "$run"; then

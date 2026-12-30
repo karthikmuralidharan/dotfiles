@@ -1,7 +1,8 @@
 # Implement and verify
 
-1. Read [integration testing](integration-testing.md). Run and report the
-   baseline before you change code.
+1. Read [writing tests](writing-tests.md). Run and report the baseline before
+   you change code. If the plan needs a new suite, add it to the
+   [verification harness](verification.md).
 2. Implement the approved plan. Check each plan item against its expected
    result.
 3. Update each file listed under **Docs** in the plan, and any other live doc
@@ -30,37 +31,15 @@ an observation that would disprove it, and test it before the next fix.
 If a required test or dependency is unavailable, report `BLOCKED`. Do not count
 a skipped test as a pass.
 
+`loop review` stops if a test named in the plan is not in its suite. It also
+stops on a new sleep, a skip, or a removed test that the plan does not list
+under **Test changes**.
+
 ## Stop after repeated failures
 
 The loop counts the commits on which a check fails. A pass clears the count. It
-stops after three commits for one check, the harness, or the code review, and
-after two for CI. Then stop changing code. Report the failing check, what you
+stops after three commits for one check, for an app or dependency that does not
+start, or for the code review. It stops after two for CI. Then stop changing
+code. Report the failing check, what you
 tried, the assumption behind each fix, and the next hypothesis. If the user
 agrees to more attempts, run `loop allow-retry --note <reason>`.
-
-## Start the app for the checks
-
-If the checks need a running app, describe it in `.loop/config.json`:
-
-```json
-{
-  "verify": {
-    "harness": {
-      "launch": "./scripts/verify/launch.sh",
-      "doctor": "curl -fsS http://localhost:8080/healthz",
-      "cleanup": "./scripts/verify/cleanup.sh",
-      "readySeconds": 120
-    }
-  }
-}
-```
-
-- `launch` starts the app. It can keep running, or exit with 0.
-- `doctor` passes only when the app is ready.
-- `cleanup` is optional. The loop stops the launched process itself. Use this
-  command for what remains, such as containers and test data.
-
-The loop starts the app before the checks and always stops it after them. If
-`doctor` passes before the launch, an older instance is running, and the command
-stops. Drive the app through its real entry points in the Run commands. Add the
-harness scripts to `verify.protectedPaths`.

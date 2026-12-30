@@ -259,7 +259,7 @@ verification_guard() (
     snapshot="$(mktemp "${TMPDIR:-/tmp}/loop-guard.XXXXXX")"
     trap 'rm -f -- "$snapshot"' EXIT
     approved_spec_snapshot "$snapshot" "$branch" >/dev/null || exit 1
-    python3 "$LOOP_VERIFY" guard --base "$base" --head "$head" --spec "$snapshot" --config "$_cfg"
+    python3 "$LOOP_VERIFY" guard --base "$base" --head "$head" --spec "$snapshot"
 )
 
 approved_scope() {

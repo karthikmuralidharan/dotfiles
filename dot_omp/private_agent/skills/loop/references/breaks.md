@@ -25,13 +25,13 @@ commit, and runs the check there. It never changes your worktree.
 | --- | --- | --- |
 | proven | The check failed with the named failure | None |
 | not-caught | The check passed with the behaviour broken | Make the check stricter, not the break weaker |
-| inconclusive | The check failed for another reason | Read the log. Fix the break, the regex, or `verify.setup` |
+| inconclusive | The check failed for another reason | Read the log. Fix the break, the regex, or the harness `setup` |
 
 A stricter check is a code change. Commit it, and run `loop verify` again. To
 replace a break, delete its two files under `.loop/breaks/` and save a new one.
 
-If the project needs dependencies in each worktree, set `verify.setup` in
-`.loop/config.json`, for example to `npm ci`.
+If the project needs dependencies in each worktree, set `setup` in the
+[verification harness](verification.md), for example to `npm ci`.
 
 The breaks stay valid for later commits while their patches still apply. The
 code reviewer reads them too. If you run `loop prove-fail` again, the change
