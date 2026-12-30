@@ -2,6 +2,7 @@
 """Run the loop against disposable Git repositories and provider stubs."""
 
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -771,7 +772,23 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
     loop(*add_break)
     assert sorted(path.name for path in breaks.iterdir()) == ['bc-1.json','bc-1.patch']
     assert_untouched()
-    loop('prove-fail')
+    leftovers = {}
+    for kind in ('killed', 'live', 'unmarked'):
+        tree = root/f'loop-tree-{kind}'/'tree'
+        tree.parent.mkdir()
+        run('git','worktree','add','--detach','--quiet',str(tree),head)
+        (tree/'feature.txt').write_text('disabled\n')
+        if kind != 'unmarked':
+            (tree.parent/'owner.lock').touch()
+        leftovers[kind] = tree
+    with (leftovers['live'].parent/'owner.lock').open() as owner:
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        loop('prove-fail')
+        assert [kind for kind, tree in leftovers.items() if tree.parent.exists()] == ['live','unmarked']
+        listed = run('git','worktree','list','--porcelain').stdout
+        assert 'loop-tree-killed' not in listed and 'loop-tree-live' in listed and 'loop-tree-unmarked' in listed
+    for kind in ('live', 'unmarked'):
+        run('git','worktree','remove','--force',str(leftovers[kind]))
     assert_untouched()
     assert 'run loop review' in loop('ship-gate','--no-ci',ok=False).stderr
     print('PASS prove-fail runs each break in a disposable worktree and needs the named failure')

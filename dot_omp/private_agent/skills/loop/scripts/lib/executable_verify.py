@@ -8,6 +8,7 @@ writes evidence files, and prints the evidence path on success.
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import fcntl
 import fnmatch
 import hashlib
 import json
@@ -300,18 +301,41 @@ def load_breaks(args, root, plan, verify, protected, out):
     return breaks
 
 
+def remove_tree(root, tree):
+    # The second --force removes a worktree that git was still creating when the run died.
+    subprocess.run(["git", "worktree", "remove", "--force", "--force", str(tree)], cwd=root, capture_output=True)
+    shutil.rmtree(tree.parent, ignore_errors=True)
+    subprocess.run(["git", "worktree", "prune"], cwd=root, capture_output=True)
+
+
+def clear_leftovers(root):
+    """Remove the temporary worktrees of killed runs. A live run holds the lock on its owner file."""
+    for line in git("worktree", "list", "--porcelain", cwd=root).splitlines():
+        tree = Path(line.removeprefix("worktree "))
+        owner = tree.parent / "owner.lock"
+        if not line.startswith("worktree ") or not tree.parent.name.startswith("loop-tree-") or not owner.is_file():
+            continue
+        with owner.open() as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            remove_tree(root, tree)
+            print(f"verify: removed the leftover worktree {tree}", file=sys.stderr)
+
+
 @contextmanager
 def disposable_worktree(root, head):
     """Check out HEAD in a temporary worktree, and always remove it."""
     parent = Path(tempfile.mkdtemp(prefix="loop-tree-"))
     tree = parent / "tree"
-    try:
-        git("worktree", "add", "--detach", "--quiet", str(tree), head, cwd=root)
-        yield tree
-    finally:
-        subprocess.run(["git", "worktree", "remove", "--force", str(tree)], cwd=root, capture_output=True)
-        shutil.rmtree(parent, ignore_errors=True)
-        subprocess.run(["git", "worktree", "prune"], cwd=root, capture_output=True)
+    with (parent / "owner.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            git("worktree", "add", "--detach", "--quiet", str(tree), head, cwd=root)
+            yield tree
+        finally:
+            remove_tree(root, tree)
 
 
 def prove(root, head, item, out, config):
@@ -360,6 +384,7 @@ def cmd_prove_fail(args):
     out = Path(args.out)
     out.mkdir(parents=True)
     breaks = load_breaks(args, root, plan, verify, config["protected"], out)
+    clear_leftovers(root)
     results = []
     for item in breaks:
         result = prove(root, start[0], item, out, config)
