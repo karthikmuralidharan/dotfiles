@@ -89,17 +89,20 @@ cmd_setup() {
         log "added .loop/ to .gitignore"
     fi
 
-    # The verification harness is committed, so every worktree and teammate shares it.
-    local harness="$root/verification-harness.json" unit=""
-    if [ ! -e "$harness" ]; then
+    # mise.toml is committed, so every worktree and teammate shares it.
+    local tasks="$root/mise.toml" unit=""
+    if [ ! -e "$tasks" ]; then
         read -r -p "Command that runs the unit tests (blank to skip): " unit || true
         if [ -n "$unit" ]; then
-            jq -n --arg run "$unit" '{suites:{unit:{run:$run}}}' > "$harness"
-            log "wrote $harness; add the other suites, then commit it"
+            # A JSON string is also a valid TOML string.
+            printf '[settings]\nlockfile = true\n\n[tasks."test:unit"]\ndescription = "Run the unit tests"\nrun = %s\n' \
+                "$(jq -n --arg run "$unit" '$run')" > "$tasks"
+            log "wrote $tasks; add the tools and the other tasks, then commit it"
         else
-            warn "no verification harness; add verification-harness.json before loop verify"
+            warn "no mise.toml; add one before loop verify"
         fi
     fi
+    command -v mise >/dev/null || warn "mise is not installed; every check runs through it"
 
     log "setup complete. Next: loop start"
 }
@@ -133,7 +136,7 @@ check_spec() {
     result="$(python3 "$parser" --require-plan-evidence <"$1")"
     jq -e '.findings == []' <<<"$result" >/dev/null ||
         die "spec format: $(jq -r '[.findings[].message] | join("; ")' <<<"$result")"
-    python3 "$LOOP_VERIFY" suites --spec "$1" || die "the plan names a suite that the verification harness does not have"
+    python3 "$LOOP_VERIFY" suites --spec "$1" || die "the plan names a suite that mise.toml does not have"
 }
 
 # design-review — check the spec, count the round, and write the full review
@@ -404,7 +407,7 @@ cmd_verify() (
         # Count each failed check against this commit. A pass clears its count.
         state_set_json failures "$(jq -c --arg head "$head" --slurpfile record "$out/verify.json" '
             $record[0] as $r |
-            ([$r.checks[] | {key:.id, ok:(.exitCode == 0)}] + [{key:"harness", ok:($r.harnessError == null)}]) as $results |
+            ([$r.checks[] | {key:.id, ok:(.exitCode == 0)}] + [{key:"app", ok:($r.appError == null)}]) as $results |
             reduce $results[] as $x (.; if $x.ok then del(.[$x.key]) else .[$x.key] = ((.[$x.key] // []) + [$head] | unique) end)
         ' <<<"$(state_read '.failures' '{}' "$branch")")" "$branch"
     fi

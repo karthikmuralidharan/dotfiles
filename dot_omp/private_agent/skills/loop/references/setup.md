@@ -1,6 +1,6 @@
 # Set up and resume
 
-The loop needs Git, Bash 4 or later, Python 3.8 or later, `gh`, and `jq`.
+The loop needs Git, Bash 4 or later, Python 3.11 or later, `gh`, `jq`, and `mise`.
 Authenticate `gh` first. On macOS, put the newer Bash before `/bin/bash` in
 `PATH`. Jira access uses the OMP Aperture MCP server in the agent's `mcp.json`.
 It needs no Jira email or API token.
@@ -16,9 +16,10 @@ Setup writes `.loop/config.json` and adds `.loop/` to `.gitignore`. The file
 holds no secrets. Copy it when you create another worktree, but never copy the
 state. `loop config` prints the resolved values.
 
-Setup also asks for the unit test command, and writes a first
-`verification-harness.json`. Complete it with the
-[verification harness](verification.md) guide, and commit it.
+Setup also writes a first `mise.toml` if the repository has none. It asks for the
+unit test command. Complete the file with the [tooling](tooling.md) and
+[verification](verification.md) guides, and commit it. Run `mise trust` once in
+each new worktree.
 
 Edit these settings by hand. An older configuration can lack `gh.base`, which
 `loop review` and `loop open-pr` need. The others are optional.

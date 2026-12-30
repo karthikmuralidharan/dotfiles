@@ -146,6 +146,7 @@ def required(groups, names, check):
 
 CHECKBOX = r"^\s*- \[[ xX]\]\s*"
 CRITERION_ID = re.compile(r"^(BC-[1-9][0-9]*):\s+")
+MISE_TASK = re.compile(r"^(?:[A-Za-z_]\w*=\S*\s+)*mise\s+(?:-C\s+\S+\s+)?run\s+\S")
 
 
 def item_details(lines):
@@ -190,6 +191,8 @@ def verification_plan(criteria_tokens, plan_tokens, scenarios=False):
                 run = re.match(r"- \*\*Run\*\*\s+(`+)\s*(\S.*?)\s*\1\s*$", line)
                 if run:
                     runs.append(run[2])
+                    if not MISE_TASK.match(run[2]):
+                        error("plan-checks", f"{title}: run a mise task, such as mise run test:unit, not {run[2]}")
                 else:
                     error("plan-checks", f"{title}: put each Run command in backticks on one line")
             elif line.startswith("- **Covers**"):

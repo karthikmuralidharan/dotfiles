@@ -44,9 +44,9 @@ updates it on later passes.
 ## What the gate blocks
 
 - **Verification infrastructure.** This covers CI workflows and actions,
-  CODEOWNERS, `verification-harness.json`, and test runner or coverage configs.
-  Its `protectedPaths` setting adds paths. The gate never clears such a PR. Tell
-  the user, because a human must review and merge it.
+  CODEOWNERS, `mise.toml`, `mise.lock`, and test runner or coverage configs. The
+  gate never clears such a PR. Tell the user, because a human must review and
+  merge it.
 - **Test changes.** The gate blocks a deleted test file, a new skip, focus
   marker, or sleep, and a lost test definition. It allows them only if the approved plan
   lists the path under **Test changes**.

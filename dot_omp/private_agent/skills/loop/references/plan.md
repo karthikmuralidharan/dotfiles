@@ -41,8 +41,8 @@ Put the work checklist in `## Plan`. Order the items so each one ends in a state
 you can check. Say how under **Verify**, and what you expect under **Expected**.
 The approval covers these checks, so a changed check needs a new approval.
 
-- **Run**: one command in backticks, run from the repository root. Prefer one
-  that runs only the named test. An item can have several.
+- **Run**: one [mise task](tooling.md) in backticks, run from the repository root.
+  Prefer one that runs only the named test. An item can have several.
 - **Covers**: the criteria that the Run commands check. Cover every criterion.
 - **Suite**: [the suite that fits](verification.md#pick-the-suite).
 - **Test**: [the test names](writing-tests.md#name-the-test) in backticks. If no
@@ -57,7 +57,7 @@ The approval covers these checks, so a changed check needs a new approval.
 
 - [ ] Add a retry test for report creation.
   - **Verify** Run the report integration test and count the saved reports.
-  - **Run** `make test-integration TEST=TestRetryReturnsTheSameReport`
+  - **Run** `mise run test:integration -- -run TestRetryReturnsTheSameReport`
   - **Covers** BC-1
   - **Suite** integration
   - **Test** `TestRetryReturnsTheSameReport`

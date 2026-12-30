@@ -1,8 +1,8 @@
 # Implement and verify
 
 1. Read [writing tests](writing-tests.md). Run and report the baseline before
-   you change code. If the plan needs a new suite, add it to the
-   [verification harness](verification.md).
+   you change code. If the plan needs a new suite,
+   [add its task](verification.md#add-a-suite).
 2. Implement the approved plan. Check each plan item against its expected
    result.
 3. Update each file listed under **Docs** in the plan, and any other live doc

@@ -1,6 +1,6 @@
 # Write the tests
 
-First pick the suite in the [verification harness](verification.md).
+First [pick the suite](verification.md#pick-the-suite).
 
 ## Before you change code
 

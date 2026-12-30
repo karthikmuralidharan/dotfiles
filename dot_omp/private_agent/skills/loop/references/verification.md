@@ -1,7 +1,7 @@
 # Verification
 
-Each repo has one `verification-harness.json` at its root. In a monorepo, give
-each module its own. Commit the file, so everyone uses the same setup.
+Each test suite is a [mise task](tooling.md) named `test:<suite>`. The task is
+the suite, so there is no other file to keep up to date.
 
 ## Pick the suite
 
@@ -23,62 +23,51 @@ dependency needs special setup, such as `privacy`.
 ## Lay out the files
 
 In a new repo, keep unit tests where the language expects them. Put the rest in
-`test/<suite>/`, and shared setup in `test/harness/`. In an existing repo, leave
-the folders alone and set their paths in the file.
+`test/<suite>/`. In an existing repo, leave the folders alone, and
+[name them in `mise.toml`](#add-a-suite).
 
 - Create a suite when a criterion needs it. Don't add empty folders.
 - Only the shared setup starts the app and its containers. Tests call it.
 - Only `unit` tests may use private code.
-- Give each suite one command. Run the same command locally and in CI.
+- Run the same task locally and in CI.
 
-## Write the file
+## Add a suite
 
-`loop setup` writes a first version. Paths and commands start from the folder
-that holds the file.
+```toml
+[_.suites]
+resilience = "tests/faults"   # only if the folder isn't test/resilience
 
-```json
-{
-  "suites": {
-    "unit": { "run": "make test-unit" },
-    "resilience": {
-      "path": "test/resilience",
-      "run": "make test-resilience",
-      "needs": "docker info"
-    }
-  },
-  "setup": "npm ci",
-  "timeoutSeconds": 1800,
-  "protectedPaths": ["test/harness/**"]
-}
+[tasks."docker:ready"]
+description = "Fail if Docker is not running"
+run = "docker info > /dev/null"
+
+[tasks."test:resilience"]
+description = "Check behaviour when a dependency fails"
+depends = ["docker:ready"]
+timeout = "10m"
+run = "make test-faults"
 ```
 
-| Setting | Use |
-| --- | --- |
-| `path` | Folder of the suite. Only `unit` can leave it out |
-| `run` | Command that runs the whole suite |
-| `needs` | Command that must pass first. If it fails, the result is `BLOCKED`, not a skip |
-| `setup` | Installs dependencies in a temporary worktree |
-| `timeoutSeconds` | Limit for each check. The default is 1800 |
-| `protectedPaths` | More files that only a human may merge |
-| `app` | [How to start the app](#start-the-app), if the tests don't start it |
-
-If a repo has several modules and no file at its root, write the module in the
-plan, such as `billing/resilience`.
+- mise ignores `[_.suites]`. `loop` reads it to check that a test is in its suite.
+- Put what the suite needs in `depends`. If it fails, the tests don't run.
+- Never set `sources` on a test task. mise then skips it when the files are
+  unchanged, and that looks like a pass. `loop` refuses it.
+- In a monorepo, a suite belongs to the module whose `mise.toml` has the task.
+  Write the module in the plan, such as `billing/resilience`.
 
 ## Start the app
 
-```json
-"app": {
-  "launch": "./scripts/start.sh",
-  "doctor": "curl -fsS http://localhost:8080/healthz",
-  "cleanup": "./scripts/clean.sh",
-  "readySeconds": 120
-}
-```
+Skip this if the tests start the app themselves. If they need a running app, add
+these tasks beside `serve`:
 
-`loop` runs `launch`, waits until `doctor` passes, runs the checks, and stops the
-app. If `doctor` passes before the launch, an old copy is running, and `loop`
-stops. Use `cleanup` for what remains, such as containers.
+| Task | What it does |
+| --- | --- |
+| `serve:ready` | Passes only when the app is ready, for example with `curl` |
+| `serve:clean` | Optional. Removes what remains, such as containers |
+
+`loop` runs `serve`, waits up to two minutes for `serve:ready`, runs the checks,
+and stops the app. If `serve:ready` passes before that, an old copy is running,
+and `loop` stops.
 
 ## Measure coverage
 

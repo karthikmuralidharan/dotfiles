@@ -21,16 +21,18 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 HERE = Path(__file__).resolve().parent
-HARNESS_FILE = "verification-harness.json"
+CHECK_SECONDS = int(os.environ.get("LOOP_CHECK_SECONDS", 1800))
+READY_SECONDS = int(os.environ.get("LOOP_READY_SECONDS", 120))
 STANDARD_SUITES = ("unit", "contract", "integration", "concurrency", "resilience", "compatibility", "benchmark")
 
 PROTECTED = (
     ".github/workflows/**", ".github/actions/**", ".github/CODEOWNERS", "CODEOWNERS",
     ".gitlab-ci.yml", ".circleci/**", ".buildkite/**", "Jenkinsfile", "azure-pipelines.yml",
     "codecov.yml", ".codecov.yml", ".coveragerc", "pytest.ini", "jest.config.*",
-    "vitest.config.*", ".golangci.yml", ".golangci.yaml", HARNESS_FILE,
+    "vitest.config.*", ".golangci.yml", ".golangci.yaml", "mise.toml", "mise.lock",
 )
 TEST_NAMES = ("*_test.go", "test_*.py", "*_test.py", "conftest.py", "*.test.*", "*.spec.*",
               "*Test.java", "*Tests.java", "*Test.kt", "*Tests.kt", "*Test.cs", "*Tests.cs", "*_spec.rb")
@@ -50,8 +52,8 @@ SLEEP = re.compile(
 FAKE_CLOCK = re.compile(r"\bsynctest\b|\brunTest\b|\buseFakeTimers\b|\bFakeTimeProvider\b|\bfreezegun\b|\btime_machine\b")
 
 
-class HarnessError(Exception):
-    """The app or a dependency of the checks is not ready."""
+class AppError(Exception):
+    """The app under test did not start cleanly."""
 
 
 def fail(message):
@@ -87,69 +89,50 @@ def is_test(path):
     return any(fnmatch.fnmatchcase(name, p) for p in TEST_NAMES) or bool(TEST_DIRS & set(path.split("/")[:-1]))
 
 
-def is_text(value):
-    return isinstance(value, str) and bool(value.strip())
-
-
-def read_harness(text, where):
-    """Read one verification harness. It can add protected paths, never remove them."""
+def read_mise(text, where):
+    """Return the task names, and the folder of each suite. A task named test:<suite> is a suite."""
     try:
-        data = json.loads(text)
-    except ValueError as error:
-        fail(f"{where} is not valid JSON: {error}")
-    keys = {"suites", "app", "setup", "timeoutSeconds", "protectedPaths"}
-    if not isinstance(data, dict) or set(data) - keys:
-        fail(f"{where} can hold only {', '.join(sorted(keys))}")
-    suites = data.get("suites", {})
-    if not isinstance(suites, dict):
-        fail(f"{where}: suites must map each suite name to its settings")
-    for name, suite in suites.items():
-        if "/" in name or not isinstance(suite, dict) or set(suite) - {"path", "run", "needs"} or \
-                not is_text(suite.get("run")) or not all(is_text(suite[key]) for key in suite) or \
-                (name != "unit" and "path" not in suite):
-            fail(f"{where}: suite {name} needs a run command and a path, and can set needs; only unit can omit the path")
-    extra = data.get("protectedPaths", [])
-    if not isinstance(extra, list) or not all(is_text(p) for p in extra):
-        fail(f"{where}: protectedPaths must be a list of path patterns")
-    setup = data.get("setup", "")
-    if not isinstance(setup, str):
-        fail(f"{where}: setup must be a command string")
-    timeout = data.get("timeoutSeconds", 1800)
-    if type(timeout) is not int or timeout <= 0:
-        fail(f"{where}: timeoutSeconds must be a positive whole number")
-    app = data.get("app")
-    if app is not None:
-        app = {"cleanup": "", "readySeconds": 120, **app} if isinstance(app, dict) else {}
-        if not is_text(app.get("launch")) or not is_text(app.get("doctor")) or \
-                not isinstance(app["cleanup"], str) or \
-                type(app["readySeconds"]) is not int or app["readySeconds"] <= 0:
-            fail(f"{where}: app needs launch and doctor commands, and can set cleanup and readySeconds")
-    return {"suites": suites, "protected": extra, "setup": setup, "timeout": timeout, "app": app}
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as error:
+        fail(f"{where} is not valid TOML: {error}")
+    tasks = data.get("tasks", {})
+    folders = data.get("_", {}).get("suites", {})
+    if not isinstance(folders, dict) or not all(isinstance(f, str) and f.strip("/ ") for f in folders.values()):
+        fail(f"{where}: [_.suites] must map a suite name to its folder")
+    suites = {}
+    for name, task in tasks.items():
+        if name != "test" and not name.startswith("test:"):
+            continue
+        if isinstance(task, dict) and "sources" in task:
+            fail(f"{where}: remove sources from the task {name}; mise skips it when the files are unchanged, "
+                 "and a skipped test looks like a pass")
+        if name != "test":
+            suite = name.removeprefix("test:")
+            suites[suite] = folders.get(suite, "" if suite == "unit" else f"test/{suite}")
+    unknown = sorted(set(folders) - set(suites))
+    if unknown:
+        fail(f"{where}: [_.suites] names {unknown[0]}, but there is no task test:{unknown[0]}")
+    return {"tasks": set(tasks), "suites": suites}
 
 
 def join(module, path):
     return "/".join(part for part in (module, path.strip("/")) if part)
 
 
-def harnesses(rev="HEAD"):
-    """Read the committed harness of each module. The key "" is the repository root."""
+def mise_modules(rev="HEAD"):
+    """Read the committed mise.toml of each module. The key "" is the repository root."""
     found = {}
     for path in git("ls-tree", "-r", "--full-tree", "--name-only", "-z", rev).split("\0"):
         folder, _, name = path.rpartition("/")
-        if name == HARNESS_FILE:
-            found[folder] = read_harness(git("show", f"{rev}:{path}"), path)
+        if name == "mise.toml":
+            found[folder] = read_mise(git("show", f"{rev}:{path}"), path)
     return found
-
-
-def protected_paths(found):
-    return PROTECTED + tuple(join(module, p) if "/" in p else p
-                             for module, harness in found.items() for p in harness["protected"])
 
 
 def find_suite(name, found, planned=False):
     """Return the module and suite for a name such as resilience or billing/resilience.
 
-    A planned change can name a standard suite that the harness does not have yet.
+    A planned change can name a standard suite that has no task yet.
     """
     module, _, suite = name.rpartition("/")
     if not module and found and "" not in found:
@@ -158,15 +141,15 @@ def find_suite(name, found, planned=False):
         module = next(iter(found))
     known = suite in found.get(module, {}).get("suites", {})
     if not known and not (planned and suite in STANDARD_SUITES and (not module or module in found)):
-        fail(f"suite {name} is not in {join(module, HARNESS_FILE)}; add and commit it there"
+        fail(f"suite {name} has no task test:{suite} in {join(module, 'mise.toml')}; add and commit it"
              + (f", or use {', '.join(STANDARD_SUITES)}" if planned else ""))
     return module, suite
 
 
 def in_suite(path, module, suite, found):
     """Tell whether a file belongs to the suite, and not to a suite or module inside its folder."""
-    folder = join(module, found[module]["suites"][suite].get("path", ""))
-    inner = list(found) + [join(m, s["path"]) for m, h in found.items() for s in h["suites"].values() if "path" in s]
+    folder = join(module, found[module]["suites"][suite])
+    inner = {join(m, path) for m, data in found.items() for path in ("", *data["suites"].values()) if data["suites"]}
     prefix = f"{folder}/" if folder else ""
     return path.startswith(prefix) and (folder != module or is_test(path)) and \
         not any(path.startswith(f"{other}/") for other in inner if other != folder and other.startswith(prefix) and other)
@@ -212,26 +195,27 @@ def signal_group(process, number):
 
 
 @contextmanager
-def running_app(app_config, cwd, logs):
-    """Launch the app, wait until the doctor command passes, and always clean up."""
-    if not app_config:
+def running_app(tasks, cwd, logs):
+    """Run the serve task, wait until serve:ready passes, and always clean up."""
+    if "serve:ready" not in tasks:
         yield
         return
-    ready = app_config["readySeconds"]
-    # If the doctor passes now, another instance would answer the checks.
-    if run_command(app_config["doctor"], cwd, logs / "doctor.log", ready)[0] == 0:
-        raise HarnessError("the doctor command passed before launch; stop the instance that is already running")
-    with open(logs / "launch.log", "wb") as log:
-        app = subprocess.Popen(["bash", "-c", app_config["launch"]], cwd=cwd, stdin=subprocess.DEVNULL,
+    def is_ready():
+        return run_command("mise run serve:ready", cwd, logs / "ready.log", READY_SECONDS)[0] == 0
+    # If the app is ready now, another instance would answer the checks.
+    if is_ready():
+        raise AppError("serve:ready passed before the app started; stop the instance that is already running")
+    with open(logs / "serve.log", "wb") as log:
+        app = subprocess.Popen(["mise", "run", "serve"], cwd=cwd, stdin=subprocess.DEVNULL,
                                stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     try:
-        deadline = time.monotonic() + ready
-        while run_command(app_config["doctor"], cwd, logs / "doctor.log", ready)[0] != 0:
-            # A launch command can start a background service and exit with 0.
+        deadline = time.monotonic() + READY_SECONDS
+        while not is_ready():
+            # The serve task can start a background service and exit with 0.
             if app.poll() not in (None, 0):
-                raise HarnessError(f"the launch command failed with exit code {app.returncode}")
+                raise AppError(f"the serve task failed with exit code {app.returncode}")
             if time.monotonic() > deadline:
-                raise HarnessError(f"the app was not ready after {ready} seconds")
+                raise AppError(f"the app was not ready after {READY_SECONDS} seconds")
             time.sleep(0.5)
         yield
     finally:
@@ -242,22 +226,22 @@ def running_app(app_config, cwd, logs):
             pass
         signal_group(app, signal.SIGKILL)
         app.wait()
-        if app_config["cleanup"] and run_command(app_config["cleanup"], cwd, logs / "cleanup.log", ready)[0] != 0:
-            print(f"verify: the cleanup command failed; see {logs / 'cleanup.log'}", file=sys.stderr)
+        if "serve:clean" in tasks and run_command("mise run serve:clean", cwd, logs / "clean.log", READY_SECONDS)[0] != 0:
+            print(f"verify: the serve:clean task failed; see {logs / 'clean.log'}", file=sys.stderr)
 
 
 def write_record(path, record):
     path.write_text(json.dumps(record, indent=2) + "\n")
 
 
-def run_check(check, root, logs, timeout):
+def run_check(check, root, logs):
     log = logs / f"{check['id']}.log"
-    code, duration = run_command(check["command"], root, log, timeout)
+    code, duration = run_command(check["command"], root, log, CHECK_SECONDS)
     flaky = False
     if code not in (0, None):
         # One rerun on the same commit separates a flaky check from a broken one.
         log.rename(logs / f"{check['id']}.first.log")
-        code, duration = run_command(check["command"], root, log, timeout)
+        code, duration = run_command(check["command"], root, log, CHECK_SECONDS)
         flaky = code == 0
     outcome = "FLAKY (passed on rerun)" if flaky else "pass" if code == 0 else \
         "TIMEOUT" if code is None else "FAIL"
@@ -272,42 +256,40 @@ def cmd_run(args):
     if start[1]:
         fail("commit or remove every change first; verification needs a clean worktree")
     plan = read_plan(args.spec)
-    found = harnesses()
-    # Each module starts its own app. A check without a suite uses the root harness.
+    found = mise_modules()
+    if not found:
+        fail("this repository has no mise.toml; add its tasks and commit it first")
+    if not shutil.which("mise"):
+        fail("install mise first; every check runs through it")
+    # Each module starts its own app. A check without a suite belongs to the root.
     modules = {}
     for check in plan["checks"]:
-        module, suite = find_suite(check["suite"], found) if check["suite"] else ("", None)
-        modules.setdefault(module, []).append((suite, {**check, "module": module}))
+        module = find_suite(check["suite"], found)[0] if check["suite"] else ""
+        modules.setdefault(module, []).append({**check, "module": module})
     logs = Path(args.out) / "logs"
     logs.mkdir(parents=True)
     results = []
-    harness_error = None
+    app_error = None
     try:
         for module, checks in modules.items():
-            harness = found.get(module) or read_harness("{}", HARNESS_FILE)
-            folder = Path(root) / module
             module_logs = logs / module
             module_logs.mkdir(parents=True, exist_ok=True)
-            for suite in dict.fromkeys(suite for suite, _ in checks if suite):
-                needs = harness["suites"][suite].get("needs")
-                if needs and run_command(needs, folder, module_logs / f"{suite}.needs.log", harness["timeout"])[0] != 0:
-                    raise HarnessError(f"BLOCKED: suite {suite} needs `{needs}` to pass")
-            with running_app(harness["app"], folder, module_logs):
-                results += [run_check(check, root, logs, harness["timeout"]) for _, check in checks]
-    except HarnessError as error:
-        harness_error = str(error)
+            with running_app(found.get(module, {}).get("tasks", ()), Path(root) / module, module_logs):
+                results += [run_check(check, root, logs) for check in checks]
+    except AppError as error:
+        app_error = str(error)
     results.sort(key=lambda result: int(result["id"][1:]))
     changed = tree_state(root) != start
     failed = [r["id"] for r in results if r["exitCode"] != 0]
-    record = {"kind": "verify", "status": "fail" if changed or failed or harness_error else "pass",
+    record = {"kind": "verify", "status": "fail" if changed or failed or app_error else "pass",
               "head": start[0], "specHash": args.spec_hash, "at": now(), "criteria": plan["criteria"],
-              "checks": results, "harnessError": harness_error}
+              "checks": results, "appError": app_error}
     evidence = Path(args.out) / "verify.json"
     write_record(evidence, record)
     if changed:
         fail("a check changed the worktree or HEAD; checks must not modify the code")
-    if harness_error:
-        fail(f"harness: {harness_error}; logs are in {logs}")
+    if app_error:
+        fail(f"app: {app_error}; logs are in {logs}")
     if failed:
         fail(f"checks failed: {', '.join(failed)}; logs are in {logs}")
     print(evidence)
@@ -334,7 +316,7 @@ def patch_paths(root, patch):
     return paths
 
 
-def load_breaks(args, root, plan, verify, protected, out):
+def load_breaks(args, root, plan, verify, out):
     checks = {check["id"]: check for check in verify["checks"]}
     folder = Path(args.breaks)
     definitions = sorted(folder.glob("*.json")) if folder.is_dir() else []
@@ -372,7 +354,7 @@ def load_breaks(args, root, plan, verify, protected, out):
         if not paths:
             problems.append(f"{name}: the patch must be a Git patch that applies to HEAD and changes a file")
         for path in paths or []:
-            if is_test(path) or any(matches(path, p) for p in protected):
+            if is_test(path) or any(matches(path, p) for p in PROTECTED):
                 problems.append(f"{name}: a break may change only implementation files, not {path}")
         if check and pattern:
             if digest(check["log"]) != check["logHash"]:
@@ -419,18 +401,24 @@ def disposable_worktree(root, head):
     tree = parent / "tree"
     with (parent / "owner.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        trusted = os.environ.get("MISE_TRUSTED_CONFIG_PATHS")
         try:
             git("worktree", "add", "--detach", "--quiet", str(tree), head, cwd=root)
+            # mise asks before it uses a config from a new folder. This is the code of the run itself.
+            os.environ["MISE_TRUSTED_CONFIG_PATHS"] = ":".join(filter(None, (str(tree.resolve()), trusted)))
             yield tree
         finally:
+            if trusted is None:
+                os.environ.pop("MISE_TRUSTED_CONFIG_PATHS", None)
+            else:
+                os.environ["MISE_TRUSTED_CONFIG_PATHS"] = trusted
             remove_tree(root, tree)
 
 
 def prove(root, head, item, out, found):
     """Apply one break in a disposable worktree and run its check there."""
     module = item["check"]["module"]
-    harness = found.get(module) or read_harness("{}", HARNESS_FILE)
-    setup, timeout = harness["setup"], harness["timeout"]
+    tasks = found.get(module, {}).get("tasks", ())
     log = out / f"{item['name']}.log"
     patch = item["patch"]
     result = {"name": item["name"], "covers": item["covers"], "check": item["check"]["id"],
@@ -439,16 +427,17 @@ def prove(root, head, item, out, found):
     logs = out / f"{item['name']}.app"
     logs.mkdir()
     with disposable_worktree(root, head) as tree:
-        if setup and run_command(setup, tree / module, out / f"{item['name']}.setup.log", timeout)[0] != 0:
-            return {**result, "outcome": "inconclusive", "reason": "the setup command failed"}
+        if "setup" in tasks and \
+                run_command("mise run setup", tree / module, out / f"{item['name']}.setup.log", CHECK_SECONDS)[0] != 0:
+            return {**result, "outcome": "inconclusive", "reason": "the setup task failed"}
         applied = subprocess.run(["git", "apply", str(patch.resolve())], cwd=tree,
                                  capture_output=True, text=True)
         if applied.returncode:
             return {**result, "outcome": "inconclusive", "reason": "the patch did not apply"}
         try:
-            with running_app(harness["app"], tree / module, logs):
-                code, duration = run_command(item["check"]["command"], tree, log, timeout)
-        except HarnessError as error:
+            with running_app(tasks, tree / module, logs):
+                code, duration = run_command(item["check"]["command"], tree, log, CHECK_SECONDS)
+        except AppError as error:
             return {**result, "outcome": "inconclusive", "reason": str(error)}
         result.update(exitCode=code, durationMs=duration, logHash=digest(log))
         if code is None:
@@ -470,10 +459,10 @@ def cmd_prove_fail(args):
     verify = json.loads(Path(args.verify).read_text())
     if verify.get("status") != "pass" or verify.get("head") != start[0] or verify.get("specHash") != args.spec_hash:
         fail("run loop verify for this commit and the approved spec first")
-    found = harnesses()
+    found = mise_modules()
     out = Path(args.out)
     out.mkdir(parents=True)
-    breaks = load_breaks(args, root, plan, verify, protected_paths(found), out)
+    breaks = load_breaks(args, root, plan, verify, out)
     clear_leftovers(root)
     results = []
     for item in breaks:
@@ -551,10 +540,9 @@ def undeclared_test_changes(plan, base, head, changes):
 
 
 def cmd_guard(args):
-    protected = protected_paths(harnesses(args.head))
     changes = name_status(args.base, args.head)
     infrastructure = sorted({path for _, old, new in changes for path in {old, new}
-                             if any(matches(path, p) for p in protected)})
+                             if any(matches(path, p) for p in PROTECTED)})
     undeclared = undeclared_test_changes(read_plan(args.spec), args.base, args.head, changes)
     if infrastructure:
         print("verify: needs human: verification infrastructure changed: " + ", ".join(infrastructure) +
@@ -563,7 +551,7 @@ def cmd_guard(args):
 
 
 def cmd_suites(args):
-    found = harnesses()
+    found = mise_modules()
     for check in read_plan(args.spec)["checks"]:
         if check["suite"]:
             find_suite(check["suite"], found, planned=True)
@@ -572,7 +560,7 @@ def cmd_suites(args):
 def cmd_tests(args):
     """Check that each test in the plan is in its suite, and that no test was weakened."""
     plan = read_plan(args.spec)
-    found = harnesses(args.head)
+    found = mise_modules(args.head)
     missing = []
     for name, suite_name in dict.fromkeys((t, c["suite"]) for c in plan["checks"] for t in c["tests"]):
         module, suite = find_suite(suite_name, found)
@@ -610,6 +598,8 @@ def main():
             command.add_argument(flag, required=True)
         command.set_defaults(handler=handler)
     args = parser.parse_args()
+    # mise prints each command first. A test name in it would then show up in a passing log.
+    os.environ["MISE_QUIET"] = "1"
     args.handler(args)
 
 
