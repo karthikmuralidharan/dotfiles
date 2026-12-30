@@ -32,12 +32,14 @@ to test a slow API, put Toxiproxy in front of WireMock.
 | --- | --- |
 | A database, queue, or cache | The real one, in Testcontainers |
 | A third-party HTTP API | WireMock |
-| A gRPC service, from Java or Kotlin | grpcMock |
-| A gRPC service, from another language | The WireMock gRPC image in the `solarwinds-cloud/protocommon` repo, under `mocks/` |
+| A gRPC service we don't run | WireMock with its [gRPC extension](https://wiremock.org/docs/grpc/) |
 | A slow, dropped, or cut connection | Toxiproxy |
-| An error reply | WireMock or grpcMock |
+| An error reply | WireMock, for both HTTP and gRPC |
 | None of these can do it | A small stub server. Give the reason in the plan |
 
+- For gRPC, run WireMock in a container and give it the descriptor file built from
+  your `.proto` files. This works from any language. The `mocks/` folder in
+  `solarwinds-cloud/protocommon` has an image with the shared protos.
 - Pin every image version.
 - Copy fake replies from the API's schema, docs, or recorded traffic.
 - Leave working stub servers alone. Replace one when you change its tests.
