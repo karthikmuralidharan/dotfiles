@@ -3,9 +3,10 @@
 1. Read [writing tests](writing-tests.md). Run and report the baseline before
    you change code. If the plan needs a new suite,
    [add its task](verification.md#add-a-suite).
-2. Implement the approved plan. For new behaviour or a bug fix,
-   [see the test fail first](writing-tests.md#see-the-test-fail-first). Check
-   each plan item against its expected result.
+2. Implement the approved plan one criterion at a time. Write one test,
+   [see it fail](writing-tests.md#see-the-test-fail-first), and write only enough
+   code to pass it. Then start the next criterion. Don't write all the tests
+   first. Check each plan item against its expected result.
 3. Update each file listed under **Docs** in the plan, and any other live doc
    that is now wrong. Describe only how the system works now. Leave out history,
    plans, and decisions, because the GitHub issue holds them. Delete text that is
