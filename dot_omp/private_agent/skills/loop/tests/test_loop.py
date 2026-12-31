@@ -255,6 +255,16 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *sys.argv[1:]])
 import os, sys, tomllib
 assert os.environ['MISE_QUIET'] == '1'
 folder = os.getcwd()
+if sys.argv[1] == 'exec':
+    # Stand in for the Mermaid renderer.
+    assert not os.path.exists('mise.toml')
+    diagram = open(sys.argv[sys.argv.index('--input') + 1]).read()
+    if os.environ.get('LOOP_TEST_MODE') == 'no-renderer':
+        sys.exit('Error: Could not find Chrome')
+    if 'BROKEN' in diagram:
+        sys.exit('\\nError: Parse error on line 2:\\nExpecting NEWLINE\\nParser.parseError (https://x.invalid/a.js)')
+    open(sys.argv[sys.argv.index('--output') + 1], 'w').write('<svg/>')
+    sys.exit()
 assert 'loop-tree-' not in folder or folder in os.environ['MISE_TRUSTED_CONFIG_PATHS'].split(':'), 'untrusted'
 command, name = sys.argv[1:]
 assert command == 'run'
@@ -458,6 +468,23 @@ os.execvp('bash', ['bash', '-c', task['run']])
     spec_file.write_text(full_spec)
     loop(*draft)
     print('PASS the technical plan follows in one comment, only after the product page is reviewed')
+
+    broken_diagram = '```mermaid\nsequenceDiagram\n    A->>B: BROKEN\n```\n'
+    spec_file.write_text(full_spec.replace('## Plan\n', broken_diagram + '## Plan\n'))
+    before = load()
+    for command in (draft, ('design-review',)):
+        error = loop(*command,ok=False).stderr
+        assert 'Diagram 2 of 2, under "Workflows", does not render' in error, error
+        assert 'Parse error on line 2' in error and 'https://' not in error, error
+        error = loop(*command,ok=False,mode='no-renderer').stderr
+        assert 'do not change the diagrams' in error and 'Could not find Chrome' in error, error
+    assert load() == before, 'a broken diagram must not reach GitHub'
+    assert 'round' not in loop('where').stdout, 'a broken diagram must not use a review round'
+    spec_file.write_text(full_spec.replace('## Plan\n', '<!--\n' + broken_diagram + '-->\n## Plan\n'))
+    loop(*draft)
+    spec_file.write_text(full_spec)
+    loop(*draft)
+    print('PASS a spec with a broken Mermaid diagram is not pushed or reviewed')
 
     spec_path = repo/'.loop/spec.md'
     saved_spec = spec_path.read_text()

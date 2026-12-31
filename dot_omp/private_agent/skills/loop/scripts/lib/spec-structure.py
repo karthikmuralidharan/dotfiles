@@ -361,6 +361,15 @@ if "--split" in sys.argv[1:]:
     (target / "product.md").write_text(product_part + "\n")
     (target / "plan.md").write_text(f"<!-- loop-plan -->\n{plan_part}\n" if plan_part else "")
     sys.exit()
+if "--diagrams" in sys.argv[1:]:
+    section, diagrams = "", []
+    for token in markdown(sys.stdin.read().splitlines(), ignore_comments=True):
+        if token.level:
+            section = token.title
+        elif token.language.split()[:1] == ["mermaid"]:
+            diagrams.append({"section": section, "text": token.text})
+    print(json.dumps(diagrams))
+    sys.exit()
 strict = "--require-plan-evidence" in sys.argv[1:]
 scope_only = "--review-scope-only" in sys.argv[1:]
 product_only = "--product-only" in sys.argv[1:]

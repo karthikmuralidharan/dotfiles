@@ -15,6 +15,11 @@ loop draft push                           # each later push
 loop draft comments                       # read the review comments
 ```
 
+A push first renders every Mermaid diagram, and stops if one is broken. Fix the
+diagram that the error names, then push again. Don't remove a diagram to pass.
+If the error says that the renderer does not work, leave the diagrams alone and
+tell the user. It needs `mise` and Chrome. The first run takes about a minute.
+
 The issue has the `loop:draft` label until you publish the plan. To adopt an
 existing issue, run `loop draft pull --gh <number>`. Read its sub-issues with
 `loop sync list-subissues`, and keep the relevant content in the plan.

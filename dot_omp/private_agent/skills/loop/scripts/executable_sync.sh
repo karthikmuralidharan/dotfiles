@@ -146,6 +146,7 @@ cmd_draft_push() {
     local file title number operation marker="" live comment file_hash=""
     file="$(draft_path)"
     [ -s "$file" ] || die "draft file not found or empty: $file"
+    check_diagrams "$file"
     state_file >/dev/null || start_run >/dev/null
     title="${ARGS[title]:-}"
     number="$(tracked_issue)"

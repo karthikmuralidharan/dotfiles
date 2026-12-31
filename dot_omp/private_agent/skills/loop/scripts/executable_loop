@@ -137,6 +137,7 @@ check_spec() {
     jq -e '.findings == []' <<<"$result" >/dev/null ||
         die "spec format: $(jq -r '[.findings[].message] | join("; ")' <<<"$result")"
     python3 "$LOOP_VERIFY" suites --spec "$1" || die "the plan names a suite that mise.toml does not have"
+    check_diagrams "$1"
 }
 
 # design-review — check the spec, count the round, and write the full review

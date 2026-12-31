@@ -286,6 +286,11 @@ github_body_matches() {
     ' <<<"$data" >/dev/null
 }
 
+# check_diagrams FILE — refuse a spec with a diagram that GitHub cannot show.
+check_diagrams() {
+    python3 "$(dirname "$LOOP_VERIFY")/mermaid.py" "$1" || die "the Mermaid check did not pass; see the error above"
+}
+
 # split_spec FILE DIR — write product.md for the issue body, and plan.md for
 # the follow-up comment. plan.md is empty when there is no technical spec yet.
 split_spec() {
