@@ -23,6 +23,7 @@ Tests:
 
 - The plan names a test for each criterion. Its name says what happens and when, and its assertions match the criterion.
 - The suite fits the criterion. Tests outside the unit suite use the public interface.
+- Expected values come from the spec or a worked example. Report a test that computes the expected value the way the code does.
 - A resilience test shows normal traffic, the fault reached, other traffic still working, and recovery.
 - A concurrency test proves that the requests overlapped.
 - No test fails only because the machine is slow. Report an upper time limit, unless the limit is the requirement.

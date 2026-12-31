@@ -5,7 +5,19 @@ First [pick the suite](verification.md#pick-the-suite).
 ## Before you change code
 
 Run the tests that cover the behaviour. Note the command, the commit, the
-result, and any test that already fails. If nothing covers it, add a test first.
+result, and any test that already fails.
+
+## See the test fail first
+
+For new behaviour or a bug fix, write the test before the code. Run it, and check
+that it fails because the behaviour is missing or wrong. A build error, a typo,
+or a missing dependency doesn't count. Then write the code that makes it pass.
+
+If the test passes before you write the code, it doesn't test the change. Fix the
+test, or tell the user that the behaviour already exists.
+
+For a refactor, the tests must pass before and after. If nothing covers the
+behaviour, first add a test that passes on the current code.
 
 ## Name the test
 
@@ -52,6 +64,9 @@ to test a slow API, put Toxiproxy in front of WireMock.
   saved data, or the call that went out.
 - Ask: if the behaviour breaks, does this fail? If I only refactor, does it
   still pass?
+- Don't compute the expected value the way the code does. Write a fixed value
+  from the spec or a worked example: `total([10, 5]) == 15`, not
+  `total(prices) == sum(prices)`.
 - Don't sleep to wait for something. Wait for the event. For timers, use a fake
   clock.
 - Don't fail a test for being slow. CI machines are slow. Set an upper limit
