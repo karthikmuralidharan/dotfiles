@@ -23,8 +23,7 @@ contradiction is visible here and nowhere else.
 ## Workflows
 
 Use Mermaid `sequenceDiagram` blocks so GitHub renders the workflows in the
-issue. Show the main path and the relevant failure and edge cases. Don't put a
-`;` in a message or note, because Mermaid ends the line there.
+issue. Show the main path and the relevant failure and edge cases.
 
 If a write can stop partway, repeat, or overlap another attempt, show the paths
 that apply. State how the system identifies the same operation. Show what is

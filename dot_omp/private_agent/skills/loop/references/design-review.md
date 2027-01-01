@@ -3,9 +3,9 @@
 A fresh subagent reviews the spec before the user approves it. A self-check does
 not replace this review.
 
-1. Run `loop design-review`. It checks the format, renders the Mermaid diagrams,
-   saves a read-only copy of the spec, and prints the path of a request file. The
-   request holds all the review points, so you do not need to brief the reviewer.
+1. Run `loop design-review`. It checks the format, saves a read-only copy of the
+   spec, and prints the path of a request file. The request holds all the review
+   points, so you do not need to brief the reviewer.
 2. Give the request file to a new `reviewer` subagent.
 3. Run `loop record-design-review <agent id>`. It checks the report and prints
    each finding. The review passes only without blockers.

@@ -57,9 +57,11 @@ def main():
             error = render(diagram["text"], folder)
             if error:
                 broken.append(f"Diagram {number} of {len(diagrams)}, under \"{diagram['section']}\", does not render. "
-                              f"Line 1 is the first line inside the fence.\n{error}")
+                              f"Fix it, do not remove it. Line 1 is the first line inside the fence, "
+                              f"and a ';' in a message or note ends the line.\n{error}")
         if broken and (error := render(GOOD, folder)):
-            print(f"The Mermaid renderer does not work, so do not change the diagrams. It needs mise and Chrome.\n{error}",
+            print(f"The Mermaid renderer does not work, so do not change the diagrams. Tell the user. "
+                  f"It needs mise and Chrome.\n{error}",
                   file=sys.stderr)
             return 2
     print("\n\n".join(broken), end="\n" if broken else "", file=sys.stderr)
